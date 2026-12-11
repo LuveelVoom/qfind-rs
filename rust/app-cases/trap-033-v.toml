@@ -1,0 +1,4 @@
+bin.name = "qfind"
+args = ["-v", "héllo wörld", "-w", "15", "-s", "even"]
+status.code = 1
+fs.sandbox = true

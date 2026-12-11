@@ -1,0 +1,4 @@
+bin.name = "qfind"
+args = ["-v", "c/4", "-w", "6", "-s", "even", "--lookahead-depth", "0"]
+status.code = 1
+fs.sandbox = true

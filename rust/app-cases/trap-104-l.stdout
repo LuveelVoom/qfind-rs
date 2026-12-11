@@ -1,0 +1,21 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -l sample.dump -j 2 -d héllo wörld
+
+
+Rule: B3/S23
+speed: c/4
+Width: 6
+Symmetry: even
+Dump interval: 0 seconds
+Dump mode: sequential
+Queue size: 2^8
+Hash table size: 2^15
+Minimum deepening increment: 3
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+
+Splitting search state with 10 queue nodes per file
+Saved pieces in files héllo wörld00001 to héllo wörld00002

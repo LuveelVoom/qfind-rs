@@ -1,0 +1,3 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -r B3/S23 -v c/4 -w 6 -s even -f 1 -t 1 --lookahead-method hybrid --lookahead-budget -7 --split-cache-bits 14
+

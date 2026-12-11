@@ -1,0 +1,5 @@
+bin.name = "qfind"
+args = ["-l", "sample.dump", "-j", "2147483648", "-d", "split_"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-289-l.in"

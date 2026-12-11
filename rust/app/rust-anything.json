@@ -1,0 +1,17 @@
+{
+  "schema": "rust-anything/front-door@1",
+  "name": "qfind",
+  "commands": [],
+  "units": [
+    {
+      "name": "qfind-pure",
+      "crate": "qfind-pure-rs",
+      "path": "../qfind-pure-rs",
+      "commands": [
+        "qfind"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_QFIND_PURE"
+    }
+  ],
+  "lifted": true
+}

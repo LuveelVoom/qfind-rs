@@ -1,0 +1,33 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -r B3/S23 -v c/3 -w 6 -s even -o odd -f 1 -t 1
+
+
+Rule: B3/S23
+speed: c/3
+Width: 6
+Symmetry: even
+Wave search enabled
+Boundary symmetry: odd
+Dump interval: 1800 seconds
+Dump mode: overwrite
+Queue size: 2^15
+Hash table size: 2^15
+Minimum deepening increment: 3
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+
+x = 12, y = 30, rule = B3/S23
+o10bo$bo8bo$2bo6bo$b2o6b2o$2ob2o2b2ob2o$bo2bo2bo2bo$4bo2bo$b3o4b
+3o$3obo2bob3o2$4b4o$4o4b4o$5o2b5o$12o$12o3$5b2o$2o3b2o3b2o$2bob4o
+bo$2bo6bo$obobo2bobobo$2b2o4b2o$b2o6b2o$b2o6b2o2$3bo4bo2$4o4b4o$
+3b2o2b2o!
+
+[..] Search complete.
+
+[..]
+1 wave found.
+Maximum depth reached: 97

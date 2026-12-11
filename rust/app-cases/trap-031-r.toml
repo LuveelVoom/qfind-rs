@@ -1,0 +1,5 @@
+bin.name = "qfind"
+args = ["-r", "héllo wörld", "-v", "c/4", "-w", "5", "-s", "asym", "-e", "initrows.txt", "-f", "1", "-t", "1"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-031-r.in"

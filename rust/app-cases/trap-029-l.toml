@@ -1,0 +1,5 @@
+bin.name = "qfind"
+args = ["-l", "missing-input.txt", "-p"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-029-l.in"

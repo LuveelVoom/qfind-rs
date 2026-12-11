@@ -1,0 +1,125 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -r B3/S23 -v c/6 -w 7 -s even -f 1 -t 1
+
+
+Rule: B3/S23
+speed: c/6
+Width: 7
+Symmetry: even
+Dump interval: 1800 seconds
+Dump mode: overwrite
+Queue size: 2^15
+Hash table size: 2^15
+Minimum deepening increment: 3
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+[..] Queue full, depth 5, deepening 3, 4.0k/4.5k -> 2.3k/2.7k  [..]
+[..] Queue full, depth 5, deepening 6, 4.1k/4.6k -> 1.9k/2.3k  [..]
+[..] Queue full, depth 5, deepening 9, 4.0k/4.8k -> 1.7k/2.3k  [..]
+[..] Queue full, depth 6, deepening 11, 4.0k/4.9k -> 1.6k/2.3k  [..]
+[..] Queue full, depth 6, deepening 14, 4.1k/5.1k -> 1.2k/2.0k  [..]
+[..] Queue full, depth 6, deepening 17, 4.1k/5.3k -> 1.0k/1.9k  [..]
+[..] Queue full, depth 8, deepening 18, 4.0k/8.1k -> 962/2.8k  [..]
+[..] Queue full, depth 9, deepening 20, 4.1k/8.0k -> 839/3.1k  [..]
+[..] Queue full, depth 10, deepening 22, 4.0k/7.5k -> 771/3.2k  [..]
+[..] Queue full, depth 12, deepening 23, 4.0k/8.4k -> 719/3.5k  [..]
+[..] Queue full, depth 15, deepening 23, 4.0k/10k -> 703/4.4k  [..]
+[..] Queue full, depth 16, deepening 25, 4.1k/9.8k -> 539/3.9k  [..]
+[..] Queue full, depth 19, deepening 25, 4.0k/11k -> 457/4.2k  [..]
+[..] Queue full, depth 23, deepening 24, 4.0k/13k -> 436/4.8k  [..]
+[..] Queue full, depth 26, deepening 24, 4.1k/12k -> 394/4.8k  [..]
+[..] Queue full, depth 30, deepening 23, 4.1k/12k -> 417/5.1k  [..]
+[..] Queue full, depth 32, deepening 24, 4.0k/11k -> 367/4.4k  [..]
+[..] Queue full, depth 36, deepening 23, 4.0k/13k -> 346/4.7k  [..]
+[..] Queue full, depth 40, deepening 22, 4.0k/12k -> 384/4.9k  [..]
+[..] Queue full, depth 43, deepening 22, 4.0k/13k -> 376/4.7k  [..]
+[..] Queue full, depth 46, deepening 22, 4.0k/12k -> 379/4.5k  [..]
+[..] Queue full, depth 48, deepening 23, 4.0k/10k -> 342/4.5k  [..]
+[..] Queue full, depth 51, deepening 23, 4.0k/11k -> 359/4.5k  [..]
+[..] Queue full, depth 55, deepening 22, 4.0k/12k -> 393/4.7k  [..]
+[..] Queue full, depth 58, deepening 22, 4.0k/11k -> 377/4.5k  [..]
+[..] Queue full, depth 61, deepening 22, 4.1k/11k -> 397/4.5k  [..]
+[..] Queue full, depth 64, deepening 22, 4.0k/10k -> 388/4.4k  [..]
+[..] Queue full, depth 65, deepening 24, 4.1k/9.4k -> 339/3.8k  [..]
+[..] Queue full, depth 68, deepening 24, 4.1k/9.6k -> 317/3.7k  [..]
+[..] Queue full, depth 71, deepening 24, 4.0k/10k -> 305/3.8k  [..]
+[..] Queue full, depth 74, deepening 24, 4.1k/11k -> 261/3.5k  [..]
+[..] Queue full, depth 78, deepening 23, 4.0k/12k -> 272/3.6k  [..]
+[..] Queue full, depth 82, deepening 22, 4.0k/12k -> 256/3.8k  [..]
+[..] Queue full, depth 87, deepening 20, 4.0k/12k -> 264/4.1k  [..]
+[..] Queue full, depth 91, deepening 19, 4.0k/13k -> 244/3.9k  [..]
+[..] Queue full, depth 96, deepening 17, 4.0k/12k -> 305/4.2k  [..]
+[..] Queue full, depth 100, deepening 16, 4.1k/12k -> 338/4.1k  [..]
+[..] Queue full, depth 103, deepening 16, 4.0k/12k -> 350/3.8k  [..]
+[..] Queue full, depth 106, deepening 16, 4.0k/9.7k -> 488/4.0k  [..]
+[..] Queue full, depth 107, deepening 18, 4.1k/8.5k -> 533/3.5k  [..]
+[..] Queue full, depth 109, deepening 19, 4.0k/8.7k -> 565/3.6k  [..]
+[..] Queue full, depth 111, deepening 20, 4.0k/8.9k -> 585/3.7k  [..]
+[..] Queue full, depth 112, deepening 22, 4.0k/8.8k -> 533/3.4k  [..]
+[..] Queue full, depth 115, deepening 22, 4.0k/10k -> 542/3.9k  [..]
+[..] Queue full, depth 117, deepening 23, 4.0k/9.5k -> 514/4.0k  [..]
+[..] Queue full, depth 118, deepening 25, 4.0k/8.5k -> 454/3.7k  [..]
+[..] Queue full, depth 121, deepening 25, 4.0k/11k -> 408/3.8k  [..]
+[..] Queue full, depth 124, deepening 25, 4.0k/9.4k -> 424/4.0k  [..]
+[..] Queue full, depth 126, deepening 26, 4.1k/9.9k -> 351/3.9k  [..]
+[..] Queue full, depth 129, deepening 26, 4.0k/10k -> 347/3.9k  [..]
+[..] Queue full, depth 131, deepening 27, 4.0k/9.9k -> 343/3.7k  [..]
+[..] Queue full, depth 134, deepening 27, 4.1k/9.4k -> 351/3.7k  [..]
+[..] Queue full, depth 136, deepening 28, 4.1k/8.7k -> 336/3.4k  [..]
+[..] Queue full, depth 139, deepening 28, 4.0k/9.9k -> 330/3.6k  [..]
+[..] Queue full, depth 141, deepening 29, 4.0k/8.5k -> 310/3.4k  [..]
+[..] Queue full, depth 144, deepening 29, 4.1k/11k -> 247/3.3k  [..]
+[..] Queue full, depth 148, deepening 28, 4.1k/12k -> 216/3.5k  [..]
+[..] Queue full, depth 152, deepening 27, 4.1k/11k -> 206/3.6k  [..]
+[..] Queue full, depth 158, deepening 24, 4.0k/14k -> 222/4.2k  [..]
+[..] Queue full, depth 162, deepening 23, 4.0k/13k -> 262/4.5k  [..]
+[..] Queue full, depth 167, deepening 21, 4.0k/12k -> 279/4.6k  [..]
+[..] Queue full, depth 169, deepening 22, 4.0k/10k -> 310/4.1k  [..]
+[..] Queue full, depth 173, deepening 21, 4.0k/12k -> 341/4.4k  [..]
+[..] Queue full, depth 176, deepening 21, 4.0k/12k -> 322/4.1k  [..]
+[..] Queue full, depth 180, deepening 20, 4.0k/12k -> 349/4.5k  [..]
+[..] Queue full, depth 184, deepening 19, 4.0k/12k -> 324/4.5k  [..]
+[..] Queue full, depth 188, deepening 18, 4.0k/14k -> 218/3.9k  [..]
+[..] Queue full, depth 194, deepening 15, 4.0k/18k -> 191/3.7k  [..]
+[..] Queue full, depth 202, deepening 10, 4.0k/18k -> 333/4.4k  [..]
+[..] Queue full, depth 207, deepening 8, 4.0k/15k -> 467/4.9k  [..]
+[..] Queue full, depth 212, deepening 6, 4.0k/16k -> 817/5.7k  [..]
+[..] Queue full, depth 214, deepening 7, 4.0k/11k -> 904/5.2k  [..]
+[..] Queue full, depth 215, deepening 9, 4.1k/9.3k -> 914/4.6k  [..]
+[..] Queue full, depth 217, deepening 10, 4.0k/12k -> 766/4.8k  [..]
+[..] Queue full, depth 220, deepening 10, 4.0k/11k -> 716/5.0k  [..]
+[..] Queue full, depth 222, deepening 11, 4.0k/14k -> 590/4.2k  [..]
+[..] Queue full, depth 225, deepening 11, 4.0k/11k -> 626/4.5k  [..]
+[..] Queue full, depth 230, deepening 9, 4.0k/14k -> 731/5.7k  [..]
+[..] Queue full, depth 232, deepening 10, 4.0k/13k -> 708/5.3k  [..]
+[..] Queue full, depth 235, deepening 10, 4.0k/12k -> 754/5.3k  [..]
+[..] Queue full, depth 237, deepening 11, 4.1k/12k -> 593/4.7k  [..]
+[..] Queue full, depth 241, deepening 10, 4.0k/13k -> 683/5.2k  [..]
+[..] Queue full, depth 243, deepening 11, 4.0k/12k -> 512/4.3k  [..]
+[..] Queue full, depth 247, deepening 10, 4.1k/12k -> 590/4.8k  [..]
+[..] Queue full, depth 249, deepening 11, 4.0k/11k -> 594/4.2k  [..]
+[..] Queue full, depth 252, deepening 11, 4.0k/12k -> 619/4.6k  [..]
+[..] Queue full, depth 255, deepening 11, 4.0k/12k -> 524/4.6k  [..]
+[..] Queue full, depth 259, deepening 10, 4.0k/14k -> 467/4.7k  [..]
+[..] Queue full, depth 264, deepening 8, 4.0k/16k -> 492/5.0k  [..]
+[..] Queue full, depth 269, deepening 6, 4.1k/16k -> 584/5.8k  [..]
+[..] Queue full, depth 275, deepening 3, 4.0k/18k -> 874/7.1k  [..]
+[..] Queue full, depth 277, deepening 4, 4.0k/13k -> 519/4.7k  [..]
+[..] Search complete.
+
+[..]
+0 spaceships found.
+Maximum depth reached: 323
+Longest partial result:
+
+x = 14, y = 52, rule = B3/S23
+4b6o$3bo6bo$2bo8bo$2bo8bo$5bo2bo$4bo4bo$4b2o2b2o4$4b6o$6b2o$4bo
+4bo$5bo2bo$5b4o3$5b4o$5b4o$5b4o$4b6o$3b8o$2b10o$b2o8b2o2$6b2o$4b
+o4bo$b2o2bo2bo2b2o$b2obo4bob2o$2b2o6b2o$3bo6bo$2b2o6b2o$3bo6bo2$
+3bo6bo$bobo6bobo$bo10bo$bo10bo$2b2o6b2o$3b8o2$bo3b4o3bo$b2o2bo2b
+o2b2o$3bo6bo$3bo6bo$2b2o6b2o$2bobo4bobo$2bob2o2b2obo$4b2o2b2o$b2o
+8b2o$o2b2o4b2o2bo$2bob2o2b2obo!

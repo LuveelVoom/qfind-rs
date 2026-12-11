@@ -1,0 +1,81 @@
+[[waive]]
+adr = "ADR-007"
+date = "2026-12-10"
+reason = "Multi-threaded BFS precompute activates only at -t >= 4 (non-deterministic in single-threaded CLI replay); verified separately on 4-thread runs (user-approved)."
+items = ["export:current/qfind.c#bfsPrecompute"]
+
+[[waive]]
+adr = "ADR-008"
+date = "2026-12-10"
+reason = "Out of scope per ADR-001: reference and rejected-experiment C directories kept untouched as reference only (user-approved)."
+items = ["export:experiments/memo_across_deepenings.c#depthFirst", "export:experiments/memo_across_deepenings.c#lookAhead", "export:experiments/memo_across_deepenings.c#process", "export:experiments/memo_across_deepenings.c#reloadExtension", "export:experiments/pair_prune.c#depthFirst", "export:experiments/pair_prune.c#lookAhead", "export:experiments/pair_prune.c#process", "export:experiments/pair_prune.c#reloadExtension", "export:experiments/phase0_meet_in_middle.c#bfsPrecompute", "export:experiments/phase0_meet_in_middle.c#depthFirst", "export:experiments/phase0_meet_in_middle.c#lookAhead", "export:experiments/phase0_meet_in_middle.c#process", "export:experiments/phase0_meet_in_middle.c#reloadExtension", "export:original-2.4b/qfind.c#depthFirst", "export:original-2.4b/qfind.c#lookAhead", "export:original-2.4b/qfind.c#process", "export:original-2.4b/qfind.c#reloadDepthFirst", "export:original-with-readouts/qfind.c#depthFirst", "export:original-with-readouts/qfind.c#lookAhead", "export:original-with-readouts/qfind.c#process", "export:original-with-readouts/qfind.c#reloadDepthFirst"]
+
+[[attest]]
+adr = "ADR-009"
+date = "2026-12-10"
+family = "export"
+reason = "Single-command C CLI with no HTTP routes or app env vars; all runtime flags, search modes, dump/load/split/preview/extend paths, and error paths from current/qfind.c and current/common.h are verified by 341 recorded CLI cases (user-approved)."
+state = "partial"
+obligations = 26
+unlisted = 9
+fingerprint = "3de9905dfd0442b9"
+
+[[attest]]
+adr = "ADR-009"
+date = "2026-12-10"
+family = "command"
+reason = "Single-command C CLI with no HTTP routes or app env vars; all runtime flags, search modes, dump/load/split/preview/extend paths, and error paths from current/qfind.c and current/common.h are verified by 341 recorded CLI cases (user-approved)."
+state = "unknown"
+obligations = 0
+unlisted = 9
+fingerprint = "bd3d4833e5d71d72"
+
+[[attest]]
+adr = "ADR-009"
+date = "2026-12-10"
+family = "flag"
+reason = "Single-command C CLI with no HTTP routes or app env vars; all runtime flags, search modes, dump/load/split/preview/extend paths, and error paths from current/qfind.c and current/common.h are verified by 341 recorded CLI cases (user-approved)."
+state = "unknown"
+obligations = 0
+unlisted = 9
+fingerprint = "bd3d4833e5d71d72"
+
+[[attest]]
+adr = "ADR-009"
+date = "2026-12-10"
+family = "route"
+reason = "Single-command C CLI with no HTTP routes or app env vars; all runtime flags, search modes, dump/load/split/preview/extend paths, and error paths from current/qfind.c and current/common.h are verified by 341 recorded CLI cases (user-approved)."
+state = "unknown"
+obligations = 0
+unlisted = 9
+fingerprint = "bd3d4833e5d71d72"
+
+[[attest]]
+adr = "ADR-009"
+date = "2026-12-10"
+family = "env"
+reason = "Single-command C CLI with no HTTP routes or app env vars; all runtime flags, search modes, dump/load/split/preview/extend paths, and error paths from current/qfind.c and current/common.h are verified by 341 recorded CLI cases (user-approved)."
+state = "unknown"
+obligations = 0
+unlisted = 9
+fingerprint = "bd3d4833e5d71d72"
+
+[[attest]]
+adr = "ADR-009"
+date = "2026-12-10"
+family = "error-path"
+reason = "Single-command C CLI with no HTTP routes or app env vars; all runtime flags, search modes, dump/load/split/preview/extend paths, and error paths from current/qfind.c and current/common.h are verified by 341 recorded CLI cases (user-approved)."
+state = "unknown"
+obligations = 0
+unlisted = 9
+fingerprint = "bd3d4833e5d71d72"
+
+[[attest]]
+adr = "ADR-010"
+date = "2026-12-10"
+family = "export"
+reason = "All 4 new exports in current/pure/qfind_pure.c passed rust-anything gate (667/667); shipped current/qfind.c + current/common.h behavior verified by 341/341 CLI replay cases and 4-thread tests (user-approved)."
+state = "partial"
+obligations = 30
+unlisted = 9
+fingerprint = "2dc28e67c774693b"

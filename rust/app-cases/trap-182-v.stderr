@@ -1,0 +1,5 @@
+Error: width must be positive
+Error: unrecognized symmetry type bogus
+Error: you must specify a symmetry type (-s).
+
+Use --help for a list of available options.

@@ -1,0 +1,35 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -r B3/S23 -v c/3 -w 5 -s asym --fixed-depth 4 -h 0 -f 1 -t 1
+
+
+Rule: B3/S23
+speed: c/3
+Width: 5
+Symmetry: asymmetric
+Dump interval: 1800 seconds
+Dump mode: overwrite
+Queue size: 2^15
+Hash table size: 2^0
+Fixed deepening amount: 4
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+[..] Depth 2, deepening 4, 5/6 -> 3/4  [..]
+[..] Depth 3, deepening 4, 9/13 -> 3/7  [..]
+[..] Depth 4, deepening 4, 3/10 -> 3/10  [..]
+[..] Depth 5, deepening 4, 3/13 -> 1/5  [..]
+[..] Depth 6, deepening 4, 1/6 -> 1/6  [..]
+[..] Depth 7, deepening 4, 1/7 -> 1/7  [..]
+[..] Depth 8, deepening 4, 1/8 -> 0/0  [..]
+[..] Search complete.
+
+[..]
+0 spaceships found.
+Maximum depth reached: 12
+Longest partial result:
+
+x = 5, y = 3, rule = B3/S23
+b3o$b3o$o3bo!

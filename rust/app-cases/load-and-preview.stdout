@@ -1,0 +1,5 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -l sample.dump -p
+
+State successfully loaded from file sample.dump
+Success called on search root!

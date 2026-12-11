@@ -1,0 +1,5 @@
+Error: width must be positive
+Note: lookahead caching (-c) uses the original lookahead, which measured
+      slower than the uncached fast lookahead.  Use -c 0 to disable it.
+
+Use --help for a list of available options.

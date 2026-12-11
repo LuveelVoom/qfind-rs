@@ -1,0 +1,34 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -r B3/S23 -v c/4 -w 5 -s asym -e initrows.txt -f -7 -t 1
+
+Starting search from rows in initrows.txt:
+.....
+.....
+.....
+.....
+..o..
+.o.o.
+..o..
+.....
+
+Rule: B3/S23
+speed: c/4
+Width: 5
+Symmetry: asymmetric
+Dump interval: 1800 seconds
+Dump mode: overwrite
+Queue size: 2^15
+Hash table size: 2^15
+Minimum deepening increment: 3
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+[..] Search complete.
+
+[..]
+0 spaceships found.
+Maximum depth reached: 0
+No partial results found.

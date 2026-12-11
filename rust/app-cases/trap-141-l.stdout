@@ -1,0 +1,67 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -l sample.dump -j 0 -d split_
+
+State successfully loaded from file sample.dump
+
+Rule: B3/S23
+speed: c/4
+Width: 6
+Symmetry: even
+Dump interval: 0 seconds
+Dump mode: sequential
+Queue size: 2^8
+Hash table size: 2^15
+Minimum deepening increment: 3
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+[..] Queue full, depth 3, deepening 6, 33/40 -> 17/24  [..]
+[..] State dumped to split_00001
+[..] Queue full, depth 4, deepening 8, 32/42 -> 15/24  [..]
+[..] State dumped to split_00002
+[..] Queue full, depth 4, deepening 11, 38/50 -> 14/25  [..]
+[..] State dumped to split_00003
+[..] Queue full, depth 4, deepening 14, 34/50 -> 11/24  [..]
+[..] State dumped to split_00004
+[..] Queue full, depth 6, deepening 15, 34/82 -> 10/43  [..]
+[..] State dumped to split_00005
+[..] Queue full, depth 10, deepening 14, 34/145 -> 8/64  [..]
+[..] State dumped to split_00006
+[..] Queue full, depth 13, deepening 14, 33/131 -> 7/67  [..]
+[..] State dumped to split_00007
+[..] Queue full, depth 17, deepening 13, 32/133 -> 10/97  [..]
+[..] State dumped to split_00008
+[..] Queue full, depth 19, deepening 14, 37/138 -> 8/79  [..]
+[..] State dumped to split_00009
+[..] Queue full, depth 21, deepening 15, 33/148 -> 8/90  [..]
+[..] State dumped to split_00010
+[..] Queue full, depth 23, deepening 16, 32/150 -> 4/58  [..]
+[..] State dumped to split_00011
+[..] Queue full, depth 33, deepening 9, 33/195 -> 5/83  [..]
+[..] State dumped to split_00012
+[..] Queue full, depth 36, deepening 9, 33/141 -> 2/37  [..]
+[..] State dumped to split_00013
+[..] Queue full, depth 41, deepening 7, 38/103 -> 4/50  [..]
+[..] State dumped to split_00014
+[..] Queue full, depth 46, deepening 5, 33/143 -> 7/72  [..]
+[..] State dumped to split_00015
+[..] Queue full, depth 48, deepening 6, 34/111 -> 4/74  [..]
+[..] State dumped to split_00016
+[..] Queue full, depth 50, deepening 7, 32/127 -> 4/63  [..]
+[..] State dumped to split_00017
+[..] Queue full, depth 53, deepening 7, 32/121 -> 7/81  [..]
+[..] State dumped to split_00018
+[..] Queue full, depth 63, deepening 3, 9/242 -> 0/0  [..]
+[..] Search complete.
+
+[..]
+0 spaceships found.
+Maximum depth reached: 65
+Longest partial result:
+
+x = 12, y = 16, rule = B3/S23
+2bo6bo$2bo6bo$bobo4bobo3$2bo6bo$b3ob2ob3o$b3ob2ob3o$bobo4bobo$3b
+o4bo$2b2o4b2o$3bo4bo$2bo6bo$2o8b2o$3o6b3o$bob2o2b2obo!

@@ -1,0 +1,4 @@
+Error: queue bits (-q) must be at least 4.
+Error: base bits (-b) must be less than queue bits (-q).
+
+Use --help for a list of available options.

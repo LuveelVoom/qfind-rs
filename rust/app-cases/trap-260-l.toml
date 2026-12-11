@@ -1,0 +1,4 @@
+bin.name = "qfind"
+args = ["-l", "straße"]
+status.code = 1
+fs.sandbox = true

@@ -1,0 +1,30 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -r B36/S23 -v c/4 -w 6 -s odd -f -7 -t 1
+
+
+Rule: B36/S23
+speed: c/4
+Width: 6
+Symmetry: odd
+Dump interval: 1800 seconds
+Dump mode: overwrite
+Queue size: 2^15
+Hash table size: 2^15
+Minimum deepening increment: 3
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+[..] Search complete.
+
+[..]
+0 spaceships found.
+Maximum depth reached: 87
+Longest partial result:
+
+x = 11, y = 21, rule = B36/S23
+5bo$4b3o$4b3o2$5bo$4bobo$3b5o$2bobobobo$bo7bo$2o7b2o$2obobobob2o
+$bo2b3o2bo$3ob3ob3o2$4b3o$2b7o$b2obobob2o$4bobo$3bo3bo$3bobobo$2b
+3ob3o!

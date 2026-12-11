@@ -1,0 +1,48 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -r B3/S23 -v c/4 -w 6 -s even -q 8 -a 0 -d héllo wörld --dump-mode disabled -f 1 -t 1
+
+
+Rule: B3/S23
+speed: c/4
+Width: 6
+Symmetry: even
+Dump disabled
+Queue size: 2^8
+Hash table size: 2^15
+Minimum deepening increment: 3
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+[..] Queue full, depth 3, deepening 3, 33/38 -> 19/24  [..]
+[..] Queue full, depth 3, deepening 6, 33/40 -> 17/24  [..]
+[..] Queue full, depth 4, deepening 8, 32/42 -> 15/24  [..]
+[..] Queue full, depth 4, deepening 11, 38/50 -> 14/25  [..]
+[..] Queue full, depth 4, deepening 14, 34/50 -> 11/24  [..]
+[..] Queue full, depth 6, deepening 15, 34/82 -> 10/43  [..]
+[..] Queue full, depth 10, deepening 14, 34/145 -> 8/64  [..]
+[..] Queue full, depth 13, deepening 14, 33/131 -> 7/67  [..]
+[..] Queue full, depth 17, deepening 13, 32/133 -> 10/97  [..]
+[..] Queue full, depth 19, deepening 14, 37/138 -> 8/79  [..]
+[..] Queue full, depth 21, deepening 15, 33/148 -> 8/90  [..]
+[..] Queue full, depth 23, deepening 16, 32/150 -> 4/58  [..]
+[..] Queue full, depth 33, deepening 9, 33/195 -> 5/83  [..]
+[..] Queue full, depth 36, deepening 9, 33/141 -> 2/37  [..]
+[..] Queue full, depth 41, deepening 7, 38/103 -> 4/50  [..]
+[..] Queue full, depth 46, deepening 5, 33/143 -> 7/72  [..]
+[..] Queue full, depth 48, deepening 6, 34/111 -> 4/74  [..]
+[..] Queue full, depth 50, deepening 7, 32/127 -> 4/63  [..]
+[..] Queue full, depth 53, deepening 7, 32/121 -> 7/81  [..]
+[..] Queue full, depth 63, deepening 3, 9/242 -> 0/0  [..]
+[..] Search complete.
+
+[..]
+0 spaceships found.
+Maximum depth reached: 65
+Longest partial result:
+
+x = 12, y = 16, rule = B3/S23
+2bo6bo$2bo6bo$bobo4bobo3$2bo6bo$b3ob2ob3o$b3ob2ob3o$bobo4bobo$3b
+o4bo$2b2o4b2o$3bo4bo$2bo6bo$2o8b2o$3o6b3o$bob2o2b2obo!

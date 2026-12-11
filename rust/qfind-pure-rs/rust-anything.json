@@ -1,0 +1,125 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "current/pure/qfind_pure.c",
+  "language": "c",
+  "kind": "c-abi",
+  "crate_name": "qfind-pure-rs",
+  "exports": [
+    {
+      "name": "qfind_gcd",
+      "file": "current/pure/qfind_pure.c",
+      "line": 17,
+      "params": [
+        {
+          "name": "a",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        },
+        {
+          "name": "b",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint32_t",
+      "prototype": "uint32_t qfind_gcd(uint32_t a, uint32_t b)"
+    },
+    {
+      "name": "qfind_reverse_row",
+      "file": "current/pure/qfind_pure.c",
+      "line": 26,
+      "params": [
+        {
+          "name": "row",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint16_t"
+        },
+        {
+          "name": "width",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint16_t",
+      "prototype": "uint16_t qfind_reverse_row(uint16_t row, uint32_t width)"
+    },
+    {
+      "name": "qfind_hash_table_bytes",
+      "file": "current/pure/qfind_pure.c",
+      "line": 39,
+      "params": [
+        {
+          "name": "data",
+          "ts_type": "bytes",
+          "optional": false,
+          "rest": false,
+          "native_type": "const uint8_t*"
+        },
+        {
+          "name": "len",
+          "ts_type": "len:0",
+          "optional": false,
+          "rest": false,
+          "native_type": "size_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "uint32_t",
+      "prototype": "uint32_t qfind_hash_table_bytes(const uint8_t *data, size_t len)"
+    },
+    {
+      "name": "qfind_split_cache_slot",
+      "file": "current/pure/qfind_pure.c",
+      "line": 69,
+      "params": [
+        {
+          "name": "key",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint64_t"
+        },
+        {
+          "name": "bits",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "uint32_t"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "size_t",
+      "prototype": "size_t qfind_split_cache_slot(uint64_t key, uint32_t bits)"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

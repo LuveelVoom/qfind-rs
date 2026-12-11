@@ -1,0 +1,6 @@
+Error: invalid velocity 日本語
+       Unable to read offset and period.
+Error: unrecognized symmetry type bogus
+Error: you must specify a symmetry type (-s).
+
+Use --help for a list of available options.

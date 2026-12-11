@@ -1,0 +1,39 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -v c/3 -v c/4 -w 5 -w 6 -s odd -s even -i -7 -g 4 -n 4 -q 10 -h 10 -b 3 -m 64 --disable-deep-print --disable-longest --disable-early-exit --enable-subperiod -f 1 -t 1
+
+
+Rule: B3/S23
+speed: c/4
+Width: 6
+Symmetry: even
+Dump interval: 1800 seconds
+Dump mode: overwrite
+Queue size: 2^10
+Hash table size: 2^10
+Minimum deepening increment: 3
+Output disabled while deepening
+Lookahead caching disabled
+Memory limit: 64 megabytes
+Number of threads: 1
+Save depth-first extensions of length at least 4
+Printing of longest partial result disabled
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+[..] Queue full, depth 4, deepening 4, 128/146 -> 21/31  [..]
+[..] Queue full, depth 6, deepening 5, 129/303 -> 35/105  [..]
+[..] Queue full, depth 10, deepening 4, 130/444 -> 39/197  [..]
+[..] Queue full, depth 13, deepening 4, 128/490 -> 35/209  [..]
+[..] Queue full, depth 15, deepening 5, 129/432 -> 32/216  [..]
+[..] Queue full, depth 18, deepening 5, 130/420 -> 35/200  [..]
+[..] Queue full, depth 19, deepening 7, 131/351 -> 30/171  [..]
+[..] Queue full, depth 22, deepening 7, 128/426 -> 30/205  [..]
+[..] Queue full, depth 27, deepening 5, 130/614 -> 24/220  [..]
+[..] Queue full, depth 32, deepening 3, 128/586 -> 22/239  [..]
+[..] Queue full, depth 47, deepening 3, 38/962 -> 8/76  [..]
+[..] Search complete.
+
+[..]
+0 spaceships found.
+Maximum depth reached: 65

@@ -1,0 +1,6 @@
+Error: unrecognized option --nonexistent
+Error: you must specify a velocity (-v).
+Error: you must specify a width (-w).
+Error: you must specify a symmetry type (-s).
+
+Use --help for a list of available options.

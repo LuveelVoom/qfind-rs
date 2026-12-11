@@ -1,0 +1,4 @@
+bin.name = "qfind"
+args = ["-l", "no_such_file.dump"]
+status.code = 1
+fs.sandbox = true

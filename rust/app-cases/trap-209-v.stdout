@@ -1,0 +1,3 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -v c/3 -v c/4 -w 5 -w 6 -s odd -s héllo wörld -i 4 -g 4 -n 4 -q 10 -h 10 -b 3 -m 64 --disable-deep-print --disable-longest --disable-early-exit --enable-subperiod -f 1 -t 1
+

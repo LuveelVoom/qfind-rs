@@ -1,0 +1,120 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: --help
+
+Usage:    ./qfind -v <velocity> -w <width> -s <symmetry> [options...]
+       or
+          ./qfind -l <file> [options...]
+
+qfind is a program that searches for orthogonal spaceships and waves in Life
+and related cellular automata.  Options are read left to right, with subsequent
+occurrences of the same option overwriting the previous value.
+
+Required (except when loading from a saved state):
+  -v, --velocity <velocity>     written in the form <translation>c/<period>
+  -w, --width <number>          logical width (full width depends on symmetry)
+  -s, --symmetry <(asymmetric|odd|even|gutter)>  spaceship symmetry type
+
+Search options:
+  -r, --rule <rule>             cellular automaton rule written in Hensel
+                                notation (Default: B3/S23)
+                                '~' is used to specify a list of forbidden
+                                conditions.  For example, -r B3~6c7/S23~8
+                                searches in B3/S23 for ships that never contain
+                                the B6c, B7, or S8 neighborhoods.
+  -t, --threads <number>        number of threads during deepening.  Default is
+                                one less than the number of available cores.
+  -f, --found <number>          maximum number of spaceships to output
+  -i, --increment <number>      minimum deepening increment (default: 3)
+  -g, --min-extension <number>  minimum length of saved extensions
+  -n, --first-depth <number>    depth of first deepening step
+      --fixed-depth <number>    deepen at every new depth by the given amount
+  -e, --extend <filename>       file containing the initial rows for a search.
+                                Use the Golly script get-rows.lua to easily
+                                generate the initial rows file.
+  (--enable-early-exit|--disable-early-exit)
+                                enable/disable early exit during deepening step
+                                when threads become idle (default: enabled)
+  --lookahead-depth <1|2|3>     how much of the lookahead test to apply
+                                (default: 3, the full test).  1 or 2 prune less
+                                but cost less per candidate.  The search stays
+                                exhaustive, though which variants of a ship get
+                                printed can differ (as with -i or -q).  Measured
+                                from 25% faster to 60% slower depending on the
+                                search.
+  --tables <auto|pair|factored> lookup table representation (default: auto =
+                                per-pair below width 10, factored from 10).
+                                factored needs a few MB instead of about 1.5 GB
+                                at width 10 (about 7x more per extra width) and
+                                is about as fast or faster from width 10; per-pair
+                                is faster below.  Exhaustive either way.
+  --lookahead-method <auto|cone|split|hybrid>
+                                how the full lookahead test is computed (default:
+                                auto = split from width 12, cone below).  All
+                                give the same answers, so the search is the same;
+                                only speed differs.  cone: whole rows (cost per
+                                test grows with width); split: low and high half
+                                rows joined on their 2 overlap bits (cost per test
+                                does not grow with width); hybrid: cone, switching
+                                to split when a test gets expensive.
+  --lookahead-budget <N>        hybrid: work units before switching to split
+                                (default: 256).
+  --split-cache-bits <N>        split and hybrid: 2^N cache entries per half,
+                                shared by all threads (default: 22 = 1152 MB).
+                                Larger is faster at width 11 and above.
+
+Memory options:
+  -c, --cache-mem <number>      allocate N megabytes per thread for a lookahead
+                                cache (default: 0 = disabled).  The cache uses the
+                                original lookahead code; the uncached fast
+                                lookahead measured 0-36% faster at every speed
+                                tested, so caching is no longer on by default.
+  -m, --mem-limit <number>      limits lookup table memory to N megabytes
+  -q, --queue-bits <number>     set BFS queue size to 2^N nodes (default: 15)
+  -h, --hash-bits <number>      set hash table size to 2^N nodes (default: 15)
+                                Use -h 0 to disable duplicate elimination.
+  -b, --base-bits <number>      groups 2^N queue entries to an index node
+                                (default: 4)
+
+Save/load options:
+  -d, --dump-root <string>      dump filename prefix
+  -a, --dump-interval <number>  wait at least N seconds between dumps
+      --dump-mode <(overwrite|sequential|disabled)>
+                                set dump mode
+  -l, --load <filename>         load search state from the given dump file
+  -j, --split <number>          split loaded search state into at most N files
+  -p, --preview                 preview partial results from the loaded state
+
+Output options (enabled by default):
+  (--enable-subperiod|--disable-subperiod)    enable/disable printing of
+                                              subperiodic results
+  (--enable-deep-print|--disable-deep-print)  enable/disable printing ships
+                                              during deepening step
+  (--enable-longest|--disable-longest)        enable/disable printing longest
+                                              partial result at end of search
+
+Wave options:
+  -o, --boundary-sym <(disabled|odd|even|gutter)>  boundary symmetry type for
+                                                   wave searches
+
+Documentation options:
+  --help                        print usage instructions and exit
+
+Performance notes (this build; details in CHANGES.md):
+  Progress lines end with [elapsed time, memory in use (peak), table memory].
+  Lookup tables use a compact layout (about 40% less table memory).
+  For about 24% less table memory (and about 25% slower), recompile with
+  -DPACKLISTS.
+  Large tables are allocated in 2 MB-aligned blocks with transparent huge
+  pages requested; check /sys/kernel/mm/transparent_hugepage/enabled
+  ("always" or "madvise" lets this take effect).
+  Lookahead caching is off by default at all speeds (it used to be on above
+  c/5): the per-level fast lookahead measured faster.  -c N turns it back on.
+  Compile with -DLA_VERIFY to cross-check the fast lookahead against the
+  original on every call (slow; aborts on any mismatch).
+
+Example search:
+    ./qfind -v c/5 -w 9 -s even -r B3/S23 -t 2
+
+  Searches Life (rule B3/S23) for c/5 orthogonal spaceships with even
+  bilateral symmetry and logical width 9 (full width 18) using two threads.
+

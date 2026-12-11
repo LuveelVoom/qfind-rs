@@ -1,0 +1,161 @@
+qfind v2.4b by Matthias Merzenich, 8 September 2025
+Input: -r B3/S23 -v c/3 -w 6 -s even -o odd -f -7 -t 1
+
+
+Rule: B3/S23
+speed: c/3
+Width: 6
+Symmetry: even
+Wave search enabled
+Boundary symmetry: odd
+Dump interval: 1800 seconds
+Dump mode: overwrite
+Queue size: 2^15
+Hash table size: 2^15
+Minimum deepening increment: 3
+Lookahead caching disabled
+Number of threads: 1
+Lookup tables: one per row pair
+Lookahead method: cone (full rows)
+
+[..] Starting search
+
+x = 12, y = 30, rule = B3/S23
+o10bo$bo8bo$2bo6bo$b2o6b2o$2ob2o2b2ob2o$bo2bo2bo2bo$4bo2bo$b3o4b
+3o$3obo2bob3o2$4b4o$4o4b4o$5o2b5o$12o$12o3$5b2o$2o3b2o3b2o$2bob4o
+bo$2bo6bo$obobo2bobobo$2b2o4b2o$b2o6b2o$b2o6b2o2$3bo4bo2$4o4b4o$
+3b2o2b2o!
+
+
+x = 12, y = 38, rule = B3/S23
+2o8b2o$2o8b2o$2o8b2o$3bo4bo$2b3o2b3o$b2o6b2o$b2obo2bob2o2$o2b2o
+2b2o2bo2$5b2o$12o3$12o$12o$2b2o4b2o$2o8b2o$2b8o$obobo2bobobo$2bo
+bo2bobo$bobo4bobo2$2o8b2o$b2o6b2o$b2o6b2o$3o6b3o$3b2o2b2o2$4bo2b
+o$obo6bobo$4b4o$4b4o2$ob2o4b2obo$3b6o$bob2o2b2obo$b2obo2bob2o!
+
+
+x = 12, y = 48, rule = B3/S23
+o10bo$bo8bo$2bo6bo$b2o6b2o$2ob2o2b2ob2o$bo2bo2bo2bo$4bo2bo$b3o4b
+3o$3obo2bob3o2$4b4o$4o4b4o$5o2b5o$12o$12o3$5b2o$2o3b2o3b2o$2bob4o
+bo$2bo6bo$obobo2bobobo$2b2o4b2o$b2o6b2o$b2o6b2o2$3bo4bo2$4o4b4o$
+3b2o2b2o2$3b2o2b2o$3b2o2b2o$4bo2bo$3b6o$2b2ob2ob2o$2o3b2o3b2o$bo
+8bo$b2obo2bob2o$5b2o2$o2bo4bo2bo$b4o2b4o$bo8bo$bo8bo$bobo4bobo$b
+2o6b2o$b2o6b2o!
+
+
+x = 12, y = 52, rule = B3/S23
+2o8b2o$2o8b2o$2o8b2o$3bo4bo$2b3o2b3o$b2o6b2o$b2obo2bob2o2$o2b2o
+2b2o2bo2$5b2o$12o3$12o$12o$2b2o4b2o$2o8b2o$2b8o$obobo2bobobo$2bo
+bo2bobo$bobo4bobo2$2o8b2o$b2o6b2o$b2o6b2o$3o6b3o$3b2o2b2o2$4bo2b
+o$obo6bobo$4b4o$4b4o2$ob2o4b2obo$3b6o$bob2o2b2obo$b2o6b2o$4bo2bo
+$5b2o$o3b4o3bo$bob2o2b2obo$bo8bo$bob2o2b2obo$bo8bo$2bo6bo2$2b2o4b
+2o2$bo8bo$2b2o4b2o$bobo4bobo!
+
+
+x = 12, y = 52, rule = B3/S23
+2o8b2o$2o8b2o$2o8b2o$3bo4bo$2b3o2b3o$b2o6b2o$b2obo2bob2o2$o2b2o
+2b2o2bo2$5b2o$12o3$12o$12o$2b2o4b2o$2o8b2o$2b8o$obobo2bobobo$2bo
+bo2bobo$bobo4bobo2$2o8b2o$b2o6b2o$b2o6b2o$3o6b3o$3b2o2b2o2$4bo2b
+o$obo6bobo$4b4o$4b4o2$ob2o4b2obo$3b6o$bob2o2b2obo$b2o6b2o$4bo2bo
+$5b2o$o3b4o3bo$bob2o2b2obo$bo8bo$bob2o2b2obo$bo8bo$2bo6bo2$2b2o4b
+2o2$4bo2bo$2b2o4b2o$2bobo2bobo!
+
+
+x = 12, y = 60, rule = B3/S23
+o10bo$2o8b2o$2bo6bo2$3b2o2b2o$b2ob4ob2o$bo2bo2bo2bo$4bo2bo2$2ob
+2o2b2ob2o$12o5$12o2$o4b2o4bo$2o8b2o$ob3o2b3obo$2bobo2bobo$2bo6bo
+$o10bo2$b2o6b2o$2bo6bo2$2obo4bob2o$5o2b5o$2ob2o2b2ob2o2$3b2o2b2o
+$5b2o2$2bo6bo$4o4b4o$bo2b4o2bo$5b2o$b2o2b2o2b2o$5b2o2$2ob2o2b2ob
+2o$bob2o2b2obo$bobo4bobo$bo8bo$bo8bo$3bo4bo$3bo4bo$obo6bobo$bo8b
+o$2o8b2o$bobo4bobo$5b2o$bo3b2o3bo2$2bob4obo$2bo6bo$2bobo2bobo2$4b
+4o!
+
+
+x = 12, y = 68, rule = B3/S23
+o10bo$2o8b2o$2bo6bo2$3b2o2b2o$b2ob4ob2o$bo2bo2bo2bo$4bo2bo2$2ob
+2o2b2ob2o$12o5$12o2$o4b2o4bo$2o8b2o$ob3o2b3obo$2bobo2bobo$2bo6bo
+$o10bo2$b2o6b2o$2bo6bo2$2obo4bob2o$5o2b5o$2ob2o2b2ob2o2$3b2o2b2o
+$5b2o2$2bo6bo$4o4b4o$bo2b4o2bo$5b2o$b2o2b2o2b2o$5b2o2$2ob2o2b2ob
+2o$bob2o2b2obo$bobo4bobo$bo8bo$2bo6bo$3bo4bo2$2b2o4b2o2$b3o4b3o$
+2b2o4b2o$3o6b3o$3bo4bo$ob2o4b2obo$obobo2bobobo$4bo2bo$3bo4bo$3bo
+b2obo$4b4o$2o3b2o3b2o$2o8b2o$bo2bo2bo2bo$ob8obo2$3bo4bo$b2o6b2o$
+bobo4bobo!
+
+
+x = 12, y = 69, rule = B3/S23
+2o8b2o$2o8b2o$2o8b2o$3bo4bo$2b3o2b3o$b2o6b2o$b2obo2bob2o2$o2b2o
+2b2o2bo2$5b2o$12o3$12o$12o$2b2o4b2o$2o8b2o$2b8o$obobo2bobobo$2bo
+bo2bobo$bobo4bobo2$2o8b2o$b2o6b2o$b2o6b2o$3o6b3o$3b2o2b2o2$4bo2b
+o$obo6bobo$4b4o$4b4o2$ob2o4b2obo$3b6o$bob2o2b2obo$b2o6b2o$4bo2bo
+$5b2o$o3b4o3bo$bob2o2b2obo$bo8bo$bob2o2b2obo$bo8bo$2bo6bo2$2b2o4b
+2o2$bo8bo$bobo4bobo2$2o8b2o$3bo4bo$2bobo2bobo$2bobo2bobo$4bo2bo$
+3bob2obo$3bo4bo2$3bo4bo$2b8o$b3ob2ob3o$3b2o2b2o3$2bo6bo$b10o$bo2b
+o2bo2bo!
+
+
+x = 12, y = 68, rule = B3/S23
+o10bo$bo8bo$2bo6bo$b2o6b2o$2ob2o2b2ob2o$bo2bo2bo2bo$4bo2bo$b3o4b
+3o$3obo2bob3o2$4b4o$4o4b4o$5o2b5o$12o$12o3$5b2o$2o3b2o3b2o$2bob4o
+bo$2bo6bo$obobo2bobobo$2b2o4b2o$b2o6b2o$b2o6b2o2$3bo4bo2$4o4b4o$
+3b2o2b2o2$3b2o2b2o$3b2o2b2o$4bo2bo$3b6o$2b2ob2ob2o$2o3b2o3b2o$bo
+8bo$b2obo2bob2o$5b2o2$o2bo4bo2bo$b4o2b4o$bo8bo$bo8bo$bobo4bobo2$
+2b2o4b2o2$2bo6bo$2bo6bo$2bo6bo$b2o6b2o$o10bo$4o4b4o$2bobo2bobo$4b
+4o$4bo2bo$3bob2obo$4bo2bo$o10bo$2o3b2o3b2o$3b6o$o10bo$3o6b3o$o10b
+o$2bo6bo$3b6o!
+
+
+x = 12, y = 74, rule = B3/S23
+2o8b2o$2o8b2o$2o8b2o$3bo4bo$2b3o2b3o$b2o6b2o$b2obo2bob2o2$o2b2o
+2b2o2bo2$5b2o$12o3$12o$12o$2b2o4b2o$2o8b2o$2b8o$obobo2bobobo$2bo
+bo2bobo$bobo4bobo2$2o8b2o$b2o6b2o$b2o6b2o$3o6b3o$3b2o2b2o2$4bo2b
+o$obo6bobo$4b4o$4b4o2$ob2o4b2obo$3b6o$bob2o2b2obo$b2o6b2o$4bo2bo
+$5b2o$o3b4o3bo$bob2o2b2obo$bo8bo$bob2o2b2obo$bo8bo$2bo6bo2$2b2o4b
+2o2$bo8bo$bobo4bobo2$2o8b2o$3bo4bo$2bobo2bobo$2bobo2bobo$4bo2bo$
+3bob2obo$3bo4bo$o10bo$bo2bo2bo2bo$2bo2b2o2bo$4bo2bo$12o$2bob4obo
+$3bo4bo$4bo2bo$2o2bo2bo2b2o$o10bo2$b2o6b2o$b2o6b2o$bobo4bobo$3bo
+4bo!
+
+
+x = 12, y = 75, rule = B3/S23
+o10bo$bo8bo$2bo6bo$b2o6b2o$2ob2o2b2ob2o$bo2bo2bo2bo$4bo2bo$b3o4b
+3o$3obo2bob3o2$4b4o$4o4b4o$5o2b5o$12o$12o3$5b2o$2o3b2o3b2o$2bob4o
+bo$2bo6bo$obobo2bobobo$2b2o4b2o$b2o6b2o$b2o6b2o2$3bo4bo2$4o4b4o$
+3b2o2b2o2$3b2o2b2o$3b2o2b2o$4bo2bo$3b6o$2b2ob2ob2o$2o3b2o3b2o$bo
+8bo$b2obo2bob2o$5b2o2$o2bo4bo2bo$b4o2b4o$bo8bo$bo8bo$bobo4bobo2$
+2b2o4b2o2$2bo6bo$2bo6bo$2bo6bo$b2o6b2o$o10bo$4o4b4o$2bobo2bobo$4b
+4o$4bo2bo$3bob2obo$4bo2bo$o10bo$2o3b2o3b2o$3b6o$o10bo$3o6b3o$o10b
+o$2bo6bo$3b6o2$b2o6b2o$b2o6b2o$2bob4obo$3bob2obo$2b3o2b3o$3b2o2b
+2o!
+
+
+x = 12, y = 77, rule = B3/S23
+2o8b2o$2o8b2o$2o8b2o$3bo4bo$2b3o2b3o$b2o6b2o$b2obo2bob2o2$o2b2o
+2b2o2bo2$5b2o$12o3$12o$12o$2b2o4b2o$2o8b2o$2b8o$obobo2bobobo$2bo
+bo2bobo$bobo4bobo2$2o8b2o$b2o6b2o$b2o6b2o$3o6b3o$3b2o2b2o2$4bo2b
+o$obo6bobo$4b4o$4b4o2$ob2o4b2obo$3b6o$bob2o2b2obo$b2o6b2o$4bo2bo
+$5b2o$o3b4o3bo$bob2o2b2obo$bo8bo$bob2o2b2obo$bo8bo$bo8bo$obo6bob
+o$obo6bobo2$o10bo$bo8bo$2b2o4b2o$2b2o4b2o$4bo2bo$4bo2bo$3bo4bo$b
+2obo2bob2o$bobo4bobo$bobo4bobo$bobob2obobo$bo2bo2bo2bo$bo8bo$bob
+2o2b2obo$2b3o2b3o$3bo4bo$obo6bobo$4o4b4o$o3bo2bo3bo$b2obo2bob2o$
+b2ob4ob2o$4bo2bo$bo2b4o2bo$bo8bo$3bob2obo$bo2b4o2bo$2bo6bo$3obo2b
+ob3o!
+
+[..] Search complete.
+
+[..]
+12 waves found.
+Maximum depth reached: 279
+Longest partial result:
+
+x = 12, y = 92, rule = B3/S23
+2o8b2o$2o8b2o$2o8b2o$3bo4bo$2b3o2b3o$b2o6b2o$b2obo2bob2o2$o2b2o
+2b2o2bo2$5b2o$12o3$12o$12o$2b2o4b2o$2o8b2o$2b8o$obobo2bobobo$2bo
+bo2bobo$bobo4bobo2$2o8b2o$b2o6b2o$b2o6b2o$3o6b3o$3b2o2b2o2$4bo2b
+o$obo6bobo$4b4o$4b4o2$ob2o4b2obo$3b6o$bob2o2b2obo$b2o6b2o$4bo2bo
+$5b2o$o3b4o3bo$bob2o2b2obo$bo8bo$bob2o2b2obo$bo8bo$bo8bo$obo6bob
+o$obo6bobo2$o10bo$bo8bo$2b2o4b2o$2b2o4b2o$4bo2bo$4bo2bo$3bo4bo$b
+2obo2bob2o$bobo4bobo$bobo4bobo$bobob2obobo$bo2bo2bo2bo$bo8bo$bob
+2o2b2obo$2b3o2b3o$3bo4bo$obo6bobo$4o4b4o$o3bo2bo3bo$b2obo2bob2o$
+b2ob4ob2o$4bo2bo$bo2b4o2bo$bo8bo$3bob2obo$bo2b4o2bo$2bo6bo$3obo2b
+ob3o3$b2ob4ob2o$bo8bo$o4b2o4bo2$bo8bo$2bo6bo$2bo6bo$2o8b2o$3b2o2b
+2o$4b4o$2bobo2bobo$2obo4bob2o$2ob2o2b2ob2o!

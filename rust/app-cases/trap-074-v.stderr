@@ -1,0 +1,4 @@
+Error: width must be positive
+Error: lookahead depth must be 1, 2 or 3.
+
+Use --help for a list of available options.

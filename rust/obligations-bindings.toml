@@ -1,0 +1,19 @@
+[[bind]]
+obligation = "export:current/qfind.c#depthFirst"
+cases = ["cli:regress-01-c5-w8-odd", "cli:regress-12-c4-w7-odd-all"]
+reason = "Internal CLI deepening function exercised end-to-end by single-threaded search CLI cases (user-approved)."
+
+[[bind]]
+obligation = "export:current/qfind.c#lookAhead"
+cases = ["cli:regress-01-c5-w8-odd", "cli:lookahead-split-c4-w6", "cli:lookahead-hybrid-c4-w6", "cli:lookahead-cache-c4-w6", "cli:tables-factored-c4-w6"]
+reason = "Internal CLI lookahead function (cone, factored inner-split, split, hybrid, and cached modes) exercised end-to-end by CLI cases (user-approved)."
+
+[[bind]]
+obligation = "export:current/qfind.c#process"
+cases = ["cli:regress-01-c5-w8-odd", "cli:regress-02-c4-w6-even", "cli:regress-12-c4-w7-odd-all"]
+reason = "Internal CLI BFS node-processing function exercised end-to-end by CLI cases (user-approved)."
+
+[[bind]]
+obligation = "export:current/qfind.c#reloadExtension"
+cases = ["cli:regress-01-c5-w8-odd", "cli:load-and-resume"]
+reason = "Internal CLI saved-extension reload function exercised end-to-end by deepening and load/resume CLI cases (user-approved)."

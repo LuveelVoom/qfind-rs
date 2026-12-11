@@ -1,0 +1,15 @@
+{
+  "unit": "current/pure/qfind_pure.c",
+  "files": 1,
+  "fingerprint": "103149af99279992",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false
+  },
+  "cases": 667,
+  "cases_hash": "bccaf96888c53f4e",
+  "generated": 667,
+  "dropped": 0,
+  "inapplicable": 0
+}

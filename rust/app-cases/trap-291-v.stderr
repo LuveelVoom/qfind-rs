@@ -1,0 +1,5 @@
+Error: invalid velocity c/0
+       Period must be positive
+Error: width must be positive
+
+Use --help for a list of available options.
