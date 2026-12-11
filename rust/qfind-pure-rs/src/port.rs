@@ -49,12 +49,13 @@ pub fn qfind_hash_table_bytes(data: &[u8]) -> u32 {
     let mut h2 = 0xA409_3822_299F_31D0u64;
     let mut h3 = 0x082E_FA98_EC4E_6C89u64;
 
-    let mut i = 0usize;
-    while i + 32 <= len {
-        let v0 = read_u64_le(&data[i..i + 8]);
-        let v1 = read_u64_le(&data[i + 8..i + 16]);
-        let v2 = read_u64_le(&data[i + 16..i + 24]);
-        let v3 = read_u64_le(&data[i + 24..i + 32]);
+    let chunks = data.chunks_exact(32);
+    let mut tail = chunks.remainder();
+    for chunk in chunks {
+        let v0 = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
+        let v1 = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+        let v2 = u64::from_le_bytes(chunk[16..24].try_into().unwrap());
+        let v3 = u64::from_le_bytes(chunk[24..32].try_into().unwrap());
         h0 = (h0 ^ v0).wrapping_mul(K);
         h0 ^= h0 >> 29;
         h1 = (h1 ^ v1).wrapping_mul(K);
@@ -63,14 +64,13 @@ pub fn qfind_hash_table_bytes(data: &[u8]) -> u32 {
         h2 ^= h2 >> 29;
         h3 = (h3 ^ v3).wrapping_mul(K);
         h3 ^= h3 >> 29;
-        i += 32;
     }
-    while i < len {
-        let take = (len - i).min(8);
-        let v = read_u64_le(&data[i..i + take]);
+    while !tail.is_empty() {
+        let take = tail.len().min(8);
+        let v = read_u64_le(&tail[..take]);
         h0 = (h0 ^ v).wrapping_mul(K);
         h0 ^= h0 >> 29;
-        i += 8;
+        tail = &tail[take..];
     }
 
     let mut h = (h0 ^ h1.wrapping_mul(3) ^ h2.wrapping_mul(5) ^ h3.wrapping_mul(7)).wrapping_mul(K);

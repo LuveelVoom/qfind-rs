@@ -10,6 +10,10 @@ description = "`qfind` in Rust, lifted by rust-anything from its front door"
 name = "qfind"
 path = "src/main.rs"
 
+[features]
+default = []
+la-verify = []
+
 [dependencies]
 clap = "4"
 libc = "0.2"
