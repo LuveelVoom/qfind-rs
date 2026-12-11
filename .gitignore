@@ -2,6 +2,7 @@
 __MACOSX/
 # build output
 qfind
+!rust/app/src/qfind/
 origr
 r_d
 r_p
