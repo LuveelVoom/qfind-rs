@@ -70,12 +70,12 @@ pub fn run(args_os: &[OsString]) -> ExitCode {
         let offset = cfg.params[P_OFFSET] as usize;
         cfg.params[P_DEPTHLIMIT] = cfg.params[P_QBITS] - 3;
 
-        let mut queue = match Queue::allocate(&cfg.params, width, period, offset) {
+        let mut queue = match Queue::allocate(&cfg.params, width, period, offset, cfg.flat_parents)
+        {
             Ok(q) => q,
             Err(code) => return ExitCode::from(code),
         };
         queue.reset_q();
-        queue.reset_hash();
         queue.enqueue(0, 0, &aborting);
         if cfg.init_rows_flag {
             let init_file = cfg.init_rows.clone();
@@ -147,7 +147,11 @@ pub fn run(args_os: &[OsString]) -> ExitCode {
         cache_size <<= 1;
     }
     let num_threads = cfg.params[P_NUMTHREADS] as usize;
-    let cache_mem = entry_size * ((cache_size + 5) as i64) * (num_threads as i64);
+    let cache_mem = if cfg.params[P_CACHEMEM] != 0 {
+        entry_size * ((cache_size + 5) as i64) * (num_threads as i64)
+    } else {
+        0
+    };
     let total_mem = memusage.fetch_add(cache_mem, Ordering::Relaxed) + cache_mem;
     if cfg.params[P_MEMLIMIT] >= 0 && total_mem > mem_limit_bytes {
         println!("Not enough memory to allocate lookahead cache");
@@ -196,6 +200,9 @@ pub fn run(args_os: &[OsString]) -> ExitCode {
         use_cache,
     };
     let split_cache = SplitCache::new(cfg.split_cache_bits);
+    if cfg.use_split_lookahead == 1 {
+        split_cache.init_eager();
+    }
 
     let workers: Vec<WorkerScratch> = (0..num_threads)
         .map(|_| {

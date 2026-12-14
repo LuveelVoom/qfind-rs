@@ -79,6 +79,7 @@ pub struct Config {
     pub preview_flag: bool,
     pub init_rows: String,
     pub init_rows_flag: bool,
+    pub flat_parents: bool,
     pub aborting: i32,
 }
 
@@ -134,6 +135,7 @@ impl Config {
             preview_flag: false,
             init_rows: String::new(),
             init_rows_flag: false,
+            flat_parents: false,
             aborting: 0,
         }
     }
@@ -486,6 +488,7 @@ enum OptCode {
     LookaheadMethod,
     LookaheadBudget,
     SplitCacheBits,
+    FlatParents,
     MissingArg,
     Unknown,
 }
@@ -529,6 +532,7 @@ fn lookup_long_opt(name: &str) -> Option<(OptCode, bool)> {
         "lookahead-method" => (OptCode::LookaheadMethod, true),
         "lookahead-budget" => (OptCode::LookaheadBudget, true),
         "split-cache-bits" => (OptCode::SplitCacheBits, true),
+        "flat-parents" => (OptCode::FlatParents, false),
         _ => return None,
     };
     Some(entry)
@@ -774,6 +778,9 @@ pub fn parse_options(cfg: &mut Config, args: &[String]) -> Result<bool, u8> {
                 if cfg.split_cache_bits < 8 || cfg.split_cache_bits > 30 {
                     cfg.print_error("split cache bits must be between 8 and 30.");
                 }
+            }
+            OptCode::FlatParents => {
+                cfg.flat_parents = true;
             }
             OptCode::LookaheadMethod => {
                 let arg = opt_arg.unwrap_or("");

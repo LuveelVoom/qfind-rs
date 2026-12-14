@@ -1,10 +1,11 @@
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
 use std::sync::atomic::{
-    AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering,
+    AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize,
+    Ordering,
 };
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::dump::{DumpTracker, do_compact_with_dump};
 use super::lookahead::{
@@ -20,9 +21,10 @@ use super::queue::{Node, Queue, Row};
 use super::rle::OutputState;
 use super::rule::Phases;
 use super::sys::{
-    flush_stdout, print_compact_number, print_progress, print_timestamp, unix_time_secs,
+    CachePadded, flush_stdout, print_compact_number, print_progress, print_timestamp,
+    unix_time_secs,
 };
-use super::tables::Tables;
+use super::tables::{PairEntries, Tables, U8_MAX_WIDTH};
 
 const BFS_BATCH: usize = 256;
 const MODE_DYNAMIC: u8 = 0;
@@ -37,14 +39,23 @@ struct PoolJob {
     data: *const (),
 }
 
-struct PoolShared {
+struct PoolCoord {
     generation: AtomicUsize,
-    done: AtomicUsize,
-    parked: AtomicUsize,
     shutdown: AtomicBool,
     job: UnsafeCell<Option<PoolJob>>,
+}
+
+struct PoolPark {
+    parked: AtomicUsize,
     lock: Mutex<()>,
     cvar: Condvar,
+}
+
+struct PoolShared {
+    coord: CachePadded<PoolCoord>,
+    done: CachePadded<AtomicUsize>,
+    park: CachePadded<PoolPark>,
+    oversubscribed: bool,
 }
 
 // SAFETY: `PoolShared` is shared via `Arc` across pool threads; `job` is synchronized by
@@ -57,58 +68,78 @@ unsafe impl Sync for PoolShared {}
 
 struct PersistentPool {
     num_threads: usize,
+    gen_counter: Cell<usize>,
     shared: Arc<PoolShared>,
     handles: Vec<JoinHandle<()>>,
 }
 
 impl PersistentPool {
     fn new(num_threads: usize) -> Self {
+        let avail = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(2);
+        let oversubscribed = num_threads >= avail;
         let shared = Arc::new(PoolShared {
-            generation: AtomicUsize::new(0),
-            done: AtomicUsize::new(0),
-            parked: AtomicUsize::new(0),
-            shutdown: AtomicBool::new(false),
-            job: UnsafeCell::new(None),
-            lock: Mutex::new(()),
-            cvar: Condvar::new(),
+            coord: CachePadded::new(PoolCoord {
+                generation: AtomicUsize::new(0),
+                shutdown: AtomicBool::new(false),
+                job: UnsafeCell::new(None),
+            }),
+            done: CachePadded::new(AtomicUsize::new(0)),
+            park: CachePadded::new(PoolPark {
+                parked: AtomicUsize::new(0),
+                lock: Mutex::new(()),
+                cvar: Condvar::new(),
+            }),
+            oversubscribed,
         });
         let mut handles = Vec::with_capacity(num_threads.saturating_sub(1));
         for tid in 1..num_threads {
             let s = Arc::clone(&shared);
             handles.push(std::thread::spawn(move || {
                 let mut local_gen = 0usize;
+                let spin_ceiling = Duration::from_millis(1);
                 loop {
                     let mut spins = 0u32;
+                    let mut spin_start: Option<Instant> = None;
                     let next_gen = loop {
-                        let g = s.generation.load(Ordering::Acquire);
+                        let g = s.coord.generation.load(Ordering::Acquire);
                         if g != local_gen {
                             break g;
                         }
-                        if spins < 2048 {
-                            std::hint::spin_loop();
-                            spins += 1;
+                        let should_park = if s.oversubscribed {
+                            spins >= 64
+                        } else if spins > 0 && (spins & 1023) == 0 {
+                            let start = *spin_start.get_or_insert_with(Instant::now);
+                            start.elapsed() >= spin_ceiling
                         } else {
-                            let mut guard = s.lock.lock().expect("pool lock");
-                            s.parked.fetch_add(1, Ordering::SeqCst);
+                            false
+                        };
+                        if !should_park {
+                            std::hint::spin_loop();
+                            spins = spins.wrapping_add(1);
+                        } else {
+                            let mut guard = s.park.lock.lock().expect("pool lock");
+                            s.park.parked.fetch_add(1, Ordering::SeqCst);
                             let g = loop {
-                                let cur = s.generation.load(Ordering::SeqCst);
+                                let cur = s.coord.generation.load(Ordering::SeqCst);
                                 if cur != local_gen {
                                     break cur;
                                 }
-                                guard = s.cvar.wait(guard).expect("pool condvar");
+                                guard = s.park.cvar.wait(guard).expect("pool condvar");
                             };
-                            s.parked.fetch_sub(1, Ordering::Relaxed);
+                            s.park.parked.fetch_sub(1, Ordering::Relaxed);
                             drop(guard);
                             break g;
                         }
                     };
                     local_gen = next_gen;
-                    if s.shutdown.load(Ordering::Relaxed) {
+                    if s.coord.shutdown.load(Ordering::Relaxed) {
                         break;
                     }
                     // SAFETY: Main thread wrote `job` before incrementing `generation` with SeqCst
                     // and will not overwrite it until all helpers increment `done`.
-                    let job = unsafe { (*s.job.get()).as_ref().expect("pool job") };
+                    let job = unsafe { (*s.coord.job.get()).as_ref().expect("pool job") };
                     let func = job.func;
                     let data = job.data;
                     func(data, tid);
@@ -118,6 +149,7 @@ impl PersistentPool {
         }
         Self {
             num_threads,
+            gen_counter: Cell::new(0),
             shared,
             handles,
         }
@@ -138,15 +170,20 @@ impl PersistentPool {
         self.shared.done.store(0, Ordering::Relaxed);
         // SAFETY: All helpers are idle between generations, so main thread has exclusive access.
         unsafe {
-            *self.shared.job.get() = Some(PoolJob {
+            *self.shared.coord.job.get() = Some(PoolJob {
                 func: trampoline::<F>,
                 data: (&f as *const F).cast::<()>(),
             });
         }
-        self.shared.generation.fetch_add(1, Ordering::SeqCst);
-        if self.shared.parked.load(Ordering::SeqCst) != 0 {
-            let _guard = self.shared.lock.lock().expect("pool lock");
-            self.shared.cvar.notify_all();
+        let next_gen = self.gen_counter.get().wrapping_add(1);
+        self.gen_counter.set(next_gen);
+        self.shared
+            .coord
+            .generation
+            .store(next_gen, Ordering::SeqCst);
+        if self.shared.park.parked.load(Ordering::SeqCst) != 0 {
+            let _guard = self.shared.park.lock.lock().expect("pool lock");
+            self.shared.park.cvar.notify_all();
         }
         f(0);
         let mut spins = 0u32;
@@ -166,11 +203,16 @@ impl Drop for PersistentPool {
         if self.handles.is_empty() {
             return;
         }
-        self.shared.shutdown.store(true, Ordering::Relaxed);
-        self.shared.generation.fetch_add(1, Ordering::SeqCst);
+        self.shared.coord.shutdown.store(true, Ordering::Relaxed);
+        let next_gen = self.gen_counter.get().wrapping_add(1);
+        self.gen_counter.set(next_gen);
+        self.shared
+            .coord
+            .generation
+            .store(next_gen, Ordering::SeqCst);
         {
-            let _guard = self.shared.lock.lock().expect("pool lock");
-            self.shared.cvar.notify_all();
+            let _guard = self.shared.park.lock.lock().expect("pool lock");
+            self.shared.park.cvar.notify_all();
         }
         for handle in self.handles.drain(..) {
             let _ = handle.join();
@@ -192,12 +234,18 @@ impl WorkerPtr {
     }
 }
 
-/// Per-worker reusable DFS stack buffers (O8), kept separate from `WorkerScratch` to avoid
+#[derive(Copy, Clone, Default)]
+struct DfsFrame {
+    idx: u16,
+    len: u16,
+}
+
+/// Per-worker reusable DFS stack buffers (O8, O15), kept separate from `WorkerScratch` to avoid
 /// overlapping mutable borrows with `look_ahead(&mut WorkerScratch, &path_rows)`.
+#[repr(align(128))]
 struct DfsScratch {
     cand_src: Vec<CandSrc>,
-    cand_pos: Vec<usize>,
-    cand_len: Vec<usize>,
+    frames: Vec<DfsFrame>,
     path_rows: Vec<Row>,
 }
 
@@ -205,8 +253,7 @@ impl DfsScratch {
     fn new() -> Self {
         Self {
             cand_src: Vec::new(),
-            cand_pos: Vec::new(),
-            cand_len: Vec::new(),
+            frames: Vec::new(),
             path_rows: Vec::new(),
         }
     }
@@ -215,8 +262,7 @@ impl DfsScratch {
     fn ensure_len(&mut self, stack_len: usize) {
         if self.cand_src.len() < stack_len {
             self.cand_src.resize(stack_len, CandSrc::Empty);
-            self.cand_pos.resize(stack_len, 0);
-            self.cand_len.resize(stack_len, 0);
+            self.frames.resize(stack_len, DfsFrame::default());
             self.path_rows.resize(stack_len, 0);
         }
     }
@@ -260,24 +306,34 @@ fn as_atomic_u32_slice(slice: &mut [u32]) -> &[AtomicU32] {
 #[derive(Copy, Clone)]
 enum CandSrc {
     Empty,
-    Arena(*const u16, usize),
+    ArenaU8(*const u8, usize),
+    ArenaU16(*const u16, usize),
     LevelBuf(usize),
 }
 
-// SAFETY: `CandSrc` is thread-local inside `depth_first`; `Arena` pointers refer only to the
-// immutable `PairTables` arena.
+// SAFETY: `CandSrc` is thread-local inside `depth_first`; `ArenaU8`/`ArenaU16` pointers refer
+// only to the immutable `PairTables` arena.
 unsafe impl Send for CandSrc {}
 
 impl CandSrc {
     #[inline(always)]
-    fn get_at<'a>(&self, level_bufs: &'a [Box<[u16]>], level: usize) -> &'a [u16] {
+    fn get_elem_at(&self, level_bufs: &[Box<[u16]>], level: usize, idx: usize) -> u16 {
         match *self {
-            CandSrc::Empty => &[],
-            CandSrc::Arena(ptr, len) => {
+            CandSrc::Empty => unreachable!(),
+            CandSrc::ArenaU8(ptr, len) => {
+                debug_assert!(idx < len);
                 // SAFETY: `ptr..ptr + len` points into the immutable `PairTables` arena.
-                unsafe { std::slice::from_raw_parts(ptr, len) }
+                u16::from(unsafe { *ptr.add(idx) })
             }
-            CandSrc::LevelBuf(len) => &level_bufs[level][..len],
+            CandSrc::ArenaU16(ptr, len) => {
+                debug_assert!(idx < len);
+                // SAFETY: `ptr..ptr + len` points into the immutable `PairTables` arena.
+                unsafe { *ptr.add(idx) }
+            }
+            CandSrc::LevelBuf(len) => {
+                debug_assert!(idx < len);
+                level_bufs[level][idx]
+            }
         }
     }
 }
@@ -291,7 +347,7 @@ pub struct SearchContext {
     pub split_cache: SplitCache,
     pub queue: Queue,
     pub output: Mutex<OutputState>,
-    pub longest: AtomicI64,
+    pub longest: CachePadded<AtomicI64>,
     pub aborting: AtomicI32,
     pub memusage: AtomicI64,
     pub last_deep: i32,
@@ -301,6 +357,7 @@ pub struct SearchContext {
     pool: PersistentPool,
     pre_nodes: Vec<Node>,
     pre_res: Vec<u8>,
+    pre_stride: usize,
     pre_n: usize,
     pre_cursor: usize,
 }
@@ -326,6 +383,7 @@ impl SearchContext {
             .map(|_| DfsScratch::new())
             .collect();
         let pool = PersistentPool::new(num_threads);
+        let pre_stride = (tables.decode_cap + 127) & !127;
         Self {
             start,
             cfg,
@@ -335,7 +393,7 @@ impl SearchContext {
             split_cache,
             queue,
             output: Mutex::new(output),
-            longest: AtomicI64::new(0),
+            longest: CachePadded::new(AtomicI64::new(0)),
             aborting: AtomicI32::new(0),
             memusage,
             last_deep,
@@ -345,6 +403,7 @@ impl SearchContext {
             pool,
             pre_nodes: vec![0; BFS_BATCH],
             pre_res: Vec::new(),
+            pre_stride,
             pre_n: 0,
             pre_cursor: 0,
         }
@@ -381,9 +440,9 @@ impl SearchContext {
         if num_threads < 4 {
             return;
         }
-        let decode_cap = self.tables.decode_cap;
+        let pre_stride = self.pre_stride;
         if self.pre_res.is_empty() {
-            self.pre_res = vec![0u8; BFS_BATCH * decode_cap];
+            self.pre_res = vec![0u8; BFS_BATCH * pre_stride];
         }
         let mut n = 0usize;
         let mut x = self.queue.q_head;
@@ -426,7 +485,7 @@ impl SearchContext {
                         memusage,
                         pre_nodes,
                         pre_res_atomic,
-                        decode_cap,
+                        pre_stride,
                         period,
                         &cursor,
                         worker,
@@ -480,7 +539,7 @@ impl SearchContext {
 
         let pre_offset =
             if self.pre_cursor < self.pre_n && self.pre_nodes[self.pre_cursor] == the_node {
-                let off = self.pre_cursor * self.tables.decode_cap;
+                let off = self.pre_cursor * self.pre_stride;
                 self.pre_cursor += 1;
                 Some(off)
             } else {
@@ -502,6 +561,8 @@ impl SearchContext {
             curr_row,
         );
 
+        let visited_prefix = self.queue.visited_prefix_from_path(&path_rows, curr_row);
+        let parent_terminal = self.queue.terminal(the_node, &self.tables.causes_birth);
         let deep_index = self.queue.ext_index[self.queue.prev_ext_q_head as usize];
         let mut first_row = 0usize;
 
@@ -511,19 +572,17 @@ impl SearchContext {
             let di = deep_index as usize;
             let mut match_flag = true;
             {
-                let mut ext_rows = self.queue.ext_rows.lock().expect("ext_rows mutex");
-                let mut y = the_node;
+                let ext_rows = self.queue.ext_rows.get_mut().expect("ext_rows mutex");
                 if let Some(ref er) = ext_rows[di] {
                     let start_row = usize::from(er[1]) + 1;
                     for i in 0..(2 * period) {
-                        if er[start_row - i] != self.queue.row(y) {
+                        if er[start_row - i] != path_rows[curr_row - 1 - i] {
                             eprintln!(
                                 "Warning: non-matching rows detected at node {the_node} in process()"
                             );
                             match_flag = false;
                             break;
                         }
-                        y = self.queue.parent(y);
                     }
                 } else {
                     match_flag = false;
@@ -535,28 +594,37 @@ impl SearchContext {
 
             if match_flag {
                 let (saved_row, ext_done_after) = {
-                    let mut ext_rows = self.queue.ext_rows.lock().expect("ext_rows mutex");
+                    let ext_rows = self.queue.ext_rows.get_mut().expect("ext_rows mutex");
                     let er = ext_rows[di].as_mut().expect("extension row present");
                     let deep_start = usize::from(er[1]) + 2;
                     er[1] += 1;
                     (er[deep_start], er[1] > er[0])
                 };
                 let mut dropped = false;
+                while first_row < num_candidates
+                    && cand_src.get_elem_at(&self.workers[0].level_decode_bufs, curr_row, first_row)
+                        != saved_row
                 {
-                    let cands = cand_src.get_at(&self.workers[0].level_decode_bufs, curr_row);
-                    while first_row < num_candidates && cands[first_row] != saved_row {
-                        first_row += 1;
-                    }
+                    first_row += 1;
                 }
                 if first_row == num_candidates {
                     eprintln!("Warning: invalid extension row at node {the_node} in process()");
-                    self.queue.ext_rows.lock().expect("ext_rows mutex")[di] = None;
+                    self.queue.ext_rows.get_mut().expect("ext_rows mutex")[di] = None;
                     first_row = 0;
                     dropped = true;
                 } else {
-                    let cand_val =
-                        cand_src.get_at(&self.workers[0].level_decode_bufs, curr_row)[first_row];
-                    let (visited, hash_idx) = self.queue.is_visited(the_node, cand_val);
+                    let cand_val = cand_src.get_elem_at(
+                        &self.workers[0].level_decode_bufs,
+                        curr_row,
+                        first_row,
+                    );
+                    path_rows[curr_row] = cand_val;
+                    let (visited, hash_idx) = self.queue.is_visited_with_prefix(
+                        visited_prefix,
+                        &path_rows,
+                        curr_row,
+                        cand_val,
+                    );
                     if !visited {
                         self.queue.enqueue(the_node, cand_val, &self.aborting);
                         let tail_ext_idx = (self.queue.ext_q_tail - 1) as usize;
@@ -577,10 +645,12 @@ impl SearchContext {
                             self.longest.store(cur_d, Ordering::Relaxed);
                         }
                         let new_node = self.queue.q_tail - 1;
-                        if self.queue.terminal(new_node, &self.tables.causes_birth)
-                            && !self
-                                .queue
-                                .terminal(self.queue.parent(new_node), &self.tables.causes_birth)
+                        if !parent_terminal
+                            && self.queue.terminal_with_path(
+                                &path_rows,
+                                curr_row,
+                                &self.tables.causes_birth,
+                            )
                         {
                             self.output.lock().expect("output mutex").success(
                                 &self.queue,
@@ -597,14 +667,14 @@ impl SearchContext {
                             self.queue.ext_index[tail_ext_idx] = 0;
                         }
                     } else {
-                        let mut ext_rows = self.queue.ext_rows.lock().expect("ext_rows mutex");
+                        let ext_rows = self.queue.ext_rows.get_mut().expect("ext_rows mutex");
                         if let Some(ref mut er) = ext_rows[di] {
                             er[1] = er[0] + 1;
                         }
                     }
                 }
                 if !dropped {
-                    let mut ext_rows = self.queue.ext_rows.lock().expect("ext_rows mutex");
+                    let ext_rows = self.queue.ext_rows.get_mut().expect("ext_rows mutex");
                     if let Some(ref er) = ext_rows[di]
                         && er[1] > er[0]
                     {
@@ -618,16 +688,23 @@ impl SearchContext {
         self.queue.ext_index[self.queue.prev_ext_q_head as usize] = 0;
 
         for i in first_row..num_candidates {
-            let cand_val = cand_src.get_at(&self.workers[0].level_decode_bufs, curr_row)[i];
+            if let Some(off) = pre_offset
+                && self.pre_res[off + i] == 0
+            {
+                continue;
+            }
+            let cand_val = cand_src.get_elem_at(&self.workers[0].level_decode_bufs, curr_row, i);
             path_rows[curr_row] = cand_val;
-            let (visited, hash_idx) = self.queue.is_visited(the_node, cand_val);
+            let (visited, hash_idx) =
+                self.queue
+                    .is_visited_with_prefix(visited_prefix, &path_rows, curr_row, cand_val);
             if visited {
                 continue;
             }
-            let ok = if let Some(off) = pre_offset {
-                self.pre_res[off + i] != 0
+            let ok = if pre_offset.is_some() {
+                true
             } else {
-                look_ahead(
+                look_ahead_dispatch(
                     &self.tables,
                     &self.phases,
                     &self.la_cfg,
@@ -657,10 +734,12 @@ impl SearchContext {
                     self.longest.store(cur_d, Ordering::Relaxed);
                 }
                 let new_node = self.queue.q_tail - 1;
-                if self.queue.terminal(new_node, &self.tables.causes_birth)
-                    && !self
-                        .queue
-                        .terminal(self.queue.parent(new_node), &self.tables.causes_birth)
+                if !parent_terminal
+                    && self.queue.terminal_with_path(
+                        &path_rows,
+                        curr_row,
+                        &self.tables.causes_birth,
+                    )
                 {
                     self.output.lock().expect("output mutex").success(
                         &self.queue,
@@ -705,11 +784,10 @@ impl SearchContext {
         let active_len = (q_tail - q_head) as usize;
         let num_threads = self.cfg.params[P_NUMTHREADS] as usize;
         let stack_len = deepening_amount as usize + 4 * (self.cfg.params[P_PERIOD] as usize);
-        let early_exit_thresh = num_threads.min(active_len / 4) as i64;
+        let early_exit_thresh = num_threads.min(active_len / 4);
 
-        let remaining_items = AtomicI64::new(active_len as i64);
-        let force_exit = AtomicBool::new(false);
-        let passed = AtomicI64::new(0);
+        let stop_flag = CachePadded::new(AtomicBool::new(false));
+        let drain_state = CachePadded::new(AtomicU64::new(num_threads as u64));
 
         let params = &self.cfg.params;
         let phases = &self.phases;
@@ -717,7 +795,7 @@ impl SearchContext {
         let la_cfg = &self.la_cfg;
         let split_cache = &self.split_cache;
         let output = &self.output;
-        let longest = &self.longest;
+        let longest = &self.longest.0;
         let aborting = &self.aborting;
         let memusage = &self.memusage;
         let ext_q_head = self.queue.ext_q_head as usize;
@@ -733,6 +811,7 @@ impl SearchContext {
 
         if num_threads <= 1 {
             let worker = &mut self.workers[0];
+            worker.ensure_decode_bufs(stack_len);
             let dfs_scratch = &mut self.dfs_scratches[0];
             dfs_scratch.ensure_len(stack_len);
 
@@ -757,9 +836,7 @@ impl SearchContext {
                         base_depth,
                         deepening_amount as usize,
                         early_exit_thresh,
-                        &remaining_items,
-                        &force_exit,
-                        &passed,
+                        &stop_flag,
                     )
                 };
             }
@@ -802,6 +879,11 @@ impl SearchContext {
                 active_rows,
                 q_head,
                 base: &self.queue.base,
+                parents: if self.queue.flat_parents {
+                    Some(&self.queue.parents)
+                } else {
+                    None
+                },
                 base_bits: self.queue.base_bits,
                 width: self.queue.width,
                 row_bits: self.queue.row_bits,
@@ -817,7 +899,7 @@ impl SearchContext {
                 q_size: self.queue.q_size,
                 flip_row: &self.queue.flip_row,
             };
-            let cursor = AtomicUsize::new(0);
+            let cursor = CachePadded::new(AtomicUsize::new(0));
             let qv_ref = &queue_view;
             let workers_ptr = WorkerPtr(self.workers.as_mut_ptr());
             let dfs_ptr = DfsScratchPtr(self.dfs_scratches.as_mut_ptr());
@@ -827,6 +909,7 @@ impl SearchContext {
                     self.pool.run(|tid| {
                         // SAFETY: `tid < num_threads <= self.workers.len()` and each thread has a unique `tid`.
                         let worker = unsafe { &mut *workers_ptr.ptr_at(tid) };
+                        worker.ensure_decode_bufs(stack_len);
                         // SAFETY: `tid < num_threads <= self.dfs_scratches.len()` and each thread has a unique `tid`.
                         let dfs_scratch = unsafe { &mut *dfs_ptr.ptr_at(tid) };
                         dfs_scratch.ensure_len(stack_len);
@@ -845,15 +928,13 @@ impl SearchContext {
                             dfs_scratch,
                             q_head,
                             active_len,
-                            num_threads,
                             next_rephase,
                             base_depth,
                             deepening_amount as usize,
                             early_exit_thresh,
                             &cursor,
-                            &remaining_items,
-                            &force_exit,
-                            &passed,
+                            &stop_flag,
+                            &drain_state,
                         );
                     })
                 };
@@ -958,8 +1039,11 @@ fn fetch_successors(
             &mut worker.build_scratch,
             memusage,
         );
-        let slice = pt.bucket_entries(t, row3);
-        (CandSrc::Arena(slice.as_ptr(), slice.len()), slice.len())
+        let entries = pt.bucket_entries(t, row3);
+        match entries {
+            PairEntries::U8(s) => (CandSrc::ArenaU8(s.as_ptr(), s.len()), s.len()),
+            PairEntries::U16(s) => (CandSrc::ArenaU16(s.as_ptr(), s.len()), s.len()),
+        }
     }
 }
 
@@ -984,8 +1068,13 @@ fn fetch_successors_mode<const W: usize, const MODE: u8>(
             &mut worker.build_scratch,
             memusage,
         );
-        let slice = pt.bucket_entries_w::<W>(t, row3);
-        (CandSrc::Arena(slice.as_ptr(), slice.len()), slice.len())
+        if W <= U8_MAX_WIDTH {
+            let slice = pt.bucket_entries_u8_w::<W>(t, row3);
+            (CandSrc::ArenaU8(slice.as_ptr(), slice.len()), slice.len())
+        } else {
+            let slice = pt.bucket_entries_u16_w::<W>(t, row3);
+            (CandSrc::ArenaU16(slice.as_ptr(), slice.len()), slice.len())
+        }
     } else if MODE == MODE_FACTORED || MODE == MODE_SPLIT {
         let fac = tables.factored.as_ref().expect("factored tables");
         let t = fac.table_ref_w::<W>(row1, row2);
@@ -1044,6 +1133,132 @@ fn look_ahead_mode<const W: usize, const MODE: u8>(
     }
 }
 
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn look_ahead_dispatch(
+    tables: &Tables,
+    phases: &Phases,
+    la_cfg: &LookaheadConfig,
+    split_cache: &SplitCache,
+    worker: &mut WorkerScratch,
+    memusage: &AtomicI64,
+    path_rows: &[Row],
+    cand_row: usize,
+    row_phase: usize,
+) -> bool {
+    if la_cfg.lookahead_depth == 3 && !la_cfg.use_cache {
+        match (
+            tables.width,
+            la_cfg.use_split_lookahead,
+            tables.use_factored,
+        ) {
+            (4, 0, false) => look_ahead_pair_w::<4>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (5, 0, false) => look_ahead_pair_w::<5>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (6, 0, false) => look_ahead_pair_w::<6>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (7, 0, false) => look_ahead_pair_w::<7>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (8, 0, false) => look_ahead_pair_w::<8>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (9, 0, false) => look_ahead_pair_w::<9>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (10, 0, false) => look_ahead_pair_w::<10>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (10, 0, true) => look_ahead_factored_w::<10>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (11, 0, true) => look_ahead_factored_w::<11>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (12, 0, true) => look_ahead_factored_w::<12>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (10, 1, _) => look_ahead_split_w::<10>(
+                tables,
+                phases,
+                split_cache,
+                worker,
+                memusage,
+                path_rows,
+                cand_row,
+                row_phase,
+            ),
+            (11, 1, _) => look_ahead_split_w::<11>(
+                tables,
+                phases,
+                split_cache,
+                worker,
+                memusage,
+                path_rows,
+                cand_row,
+                row_phase,
+            ),
+            (12, 1, _) => look_ahead_split_w::<12>(
+                tables,
+                phases,
+                split_cache,
+                worker,
+                memusage,
+                path_rows,
+                cand_row,
+                row_phase,
+            ),
+            (13, 1, _) => look_ahead_split_w::<13>(
+                tables,
+                phases,
+                split_cache,
+                worker,
+                memusage,
+                path_rows,
+                cand_row,
+                row_phase,
+            ),
+            (14, 1, _) => look_ahead_split_w::<14>(
+                tables,
+                phases,
+                split_cache,
+                worker,
+                memusage,
+                path_rows,
+                cand_row,
+                row_phase,
+            ),
+            _ => look_ahead(
+                tables,
+                phases,
+                la_cfg,
+                split_cache,
+                worker,
+                memusage,
+                path_rows,
+                cand_row,
+                row_phase,
+            ),
+        }
+    } else {
+        look_ahead(
+            tables,
+            phases,
+            la_cfg,
+            split_cache,
+            worker,
+            memusage,
+            path_rows,
+            cand_row,
+            row_phase,
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bfs_precompute_worker<const W: usize, const MODE: u8>(
     queue: &Queue,
@@ -1054,7 +1269,7 @@ fn bfs_precompute_worker<const W: usize, const MODE: u8>(
     memusage: &AtomicI64,
     pre_nodes: &[Node],
     pre_res_atomic: &[AtomicU8],
-    decode_cap: usize,
+    pre_stride: usize,
     period: usize,
     cursor: &AtomicUsize,
     worker: &mut WorkerScratch,
@@ -1087,9 +1302,10 @@ fn bfs_precompute_worker<const W: usize, const MODE: u8>(
             usize::from(path_rows[curr_row - period + phases.back_off[row_phase]]),
             curr_row,
         );
-        let base = j * decode_cap;
+        let base = j * pre_stride;
+        debug_assert!(base + nc <= pre_res_atomic.len());
         for i in 0..nc {
-            let c = cand_src.get_at(&worker.level_decode_bufs, curr_row)[i];
+            let c = cand_src.get_elem_at(&worker.level_decode_bufs, curr_row, i);
             path_rows[curr_row] = c;
             let ok = look_ahead_mode::<W, MODE>(
                 tables,
@@ -1102,7 +1318,13 @@ fn bfs_precompute_worker<const W: usize, const MODE: u8>(
                 curr_row,
                 row_phase,
             );
-            pre_res_atomic[base + i].store(u8::from(ok), Ordering::Relaxed);
+            // SAFETY: `j < n <= BFS_BATCH` and `i < nc <= decode_cap <= pre_stride`,
+            // so `base + i < pre_res_atomic.len()`.
+            unsafe {
+                pre_res_atomic
+                    .get_unchecked(base + i)
+                    .store(u8::from(ok), Ordering::Relaxed);
+            }
         }
     }
 }
@@ -1120,8 +1342,7 @@ fn reload_extension(
     how_deep: usize,
     ext: &[Row],
     cand_src: &mut [CandSrc],
-    cand_pos: &mut [usize],
-    cand_len: &mut [usize],
+    frames: &mut [DfsFrame],
     path_rows: &mut [Row],
 ) -> i32 {
     let p = phases.period;
@@ -1143,20 +1364,19 @@ fn reload_extension(
             curr_row,
         );
         cand_src[curr_row] = src;
-        cand_len[curr_row] = len;
 
         let target = path_rows[curr_row];
         let mut pos = 0usize;
-        {
-            let slice = src.get_at(&worker.level_decode_bufs, curr_row);
-            while pos < len && slice[pos] != target {
-                pos += 1;
-            }
+        while pos < len && src.get_elem_at(&worker.level_decode_bufs, curr_row, pos) != target {
+            pos += 1;
         }
         if pos == len {
             return -1;
         }
-        cand_pos[curr_row] = pos + 1;
+        frames[curr_row] = DfsFrame {
+            idx: (pos + 1) as u16,
+            len: len as u16,
+        };
 
         row_phase += 1;
         if row_phase == p {
@@ -1169,6 +1389,12 @@ fn reload_extension(
 trait DfsQueue {
     fn row(&self, i: Node) -> Row;
     fn parent(&self, i: Node) -> Node;
+    fn fill_path_rows(&self, mut x: Node, dst: &mut [Row]) {
+        for slot in dst.iter_mut().rev() {
+            *slot = self.row(x);
+            x = self.parent(x);
+        }
+    }
     fn peek_phase(&self, i: Node) -> usize;
     fn ext_index_load(&self, active_idx: usize) -> u32;
     fn ext_index_store(&mut self, active_idx: usize, val: u32);
@@ -1341,18 +1567,21 @@ fn deepen_single_mode<const W: usize, const MODE: u8>(
     next_rephase: Node,
     base_depth: i64,
     how_deep: usize,
-    early_exit: i64,
-    remaining_items: &AtomicI64,
-    force_exit: &AtomicBool,
-    passed: &AtomicI64,
+    early_exit: usize,
+    stop_flag: &AtomicBool,
 ) {
     let ext_q_head = queue.ext_q_head as usize;
+    let mut any_passed = false;
+    let early_enabled = params[P_EARLYEXIT] != 0;
     for idx in 0..active_len {
+        if early_enabled && any_passed && (active_len - idx) < early_exit {
+            stop_flag.store(true, Ordering::Relaxed);
+        }
         let j = q_head + idx as u32;
         if !queue.is_empty_cell(j) {
             let node_depth = base_depth + i64::from(j >= next_rephase);
             let mut view = SingleQueueView { queue, ext_q_head };
-            let survived = depth_first_core::<_, W, MODE>(
+            let (survived, passed_full) = depth_first_core::<_, W, MODE>(
                 &mut view,
                 params,
                 phases,
@@ -1369,16 +1598,15 @@ fn deepen_single_mode<const W: usize, const MODE: u8>(
                 idx,
                 node_depth,
                 how_deep,
-                early_exit,
-                remaining_items,
-                force_exit,
-                passed,
+                stop_flag,
             );
+            if passed_full {
+                any_passed = true;
+            }
             if !survived {
                 queue.make_empty(j);
             }
         }
-        remaining_items.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1398,27 +1626,32 @@ fn deepen_parallel_worker<const W: usize, const MODE: u8>(
     dfs_scratch: &mut DfsScratch,
     q_head: Node,
     active_len: usize,
-    num_threads: usize,
     next_rephase: Node,
     base_depth: i64,
     how_deep: usize,
-    early_exit: i64,
+    early_exit: usize,
     cursor: &AtomicUsize,
-    remaining_items: &AtomicI64,
-    force_exit: &AtomicBool,
-    passed: &AtomicI64,
+    stop_flag: &AtomicBool,
+    drain_state: &AtomicU64,
 ) {
     let mut qv = qv_ref;
-    let _ = num_threads;
+    let mut local_passed = false;
+    let early_enabled = params[P_EARLYEXIT] != 0;
     loop {
         let idx = cursor.fetch_add(1, Ordering::Relaxed);
         if idx >= active_len {
             break;
         }
+        if early_enabled
+            && (active_len - idx) < early_exit
+            && (local_passed || (drain_state.load(Ordering::Acquire) >> 32) != 0)
+        {
+            stop_flag.store(true, Ordering::Relaxed);
+        }
         let j = q_head + idx as u32;
         if qv_ref.active_rows[idx].load(Ordering::Relaxed) != u16::MAX {
             let node_depth = base_depth + i64::from(j >= next_rephase);
-            let survived = depth_first_core::<_, W, MODE>(
+            let (survived, passed_full) = depth_first_core::<_, W, MODE>(
                 &mut qv,
                 params,
                 phases,
@@ -1435,17 +1668,25 @@ fn deepen_parallel_worker<const W: usize, const MODE: u8>(
                 idx,
                 node_depth,
                 how_deep,
-                early_exit,
-                remaining_items,
-                force_exit,
-                passed,
+                stop_flag,
             );
+            if passed_full {
+                if !local_passed {
+                    local_passed = true;
+                    drain_state.fetch_or(1u64 << 32, Ordering::AcqRel);
+                }
+                if early_enabled
+                    && active_len.saturating_sub(cursor.load(Ordering::Relaxed)) < early_exit
+                {
+                    stop_flag.store(true, Ordering::Relaxed);
+                }
+            }
             if !survived {
                 qv_ref.active_rows[idx].store(u16::MAX, Ordering::Relaxed);
             }
         }
-        remaining_items.fetch_sub(1, Ordering::Relaxed);
     }
+    drain_state.fetch_sub(1, Ordering::AcqRel);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1466,17 +1707,14 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
     active_idx: usize,
     node_depth: i64,
     how_deep: usize,
-    early_exit: i64,
-    remaining_items: &AtomicI64,
-    force_exit: &AtomicBool,
-    passed: &AtomicI64,
-) -> bool {
+    stop_flag: &AtomicBool,
+) -> (bool, bool) {
     let p = phases.period;
     let mut row_phase = q.peek_phase(the_node);
     let start_row = 2 * p + 1;
     let mut curr_row = start_row;
 
-    worker.forget_all();
+    worker.forget_level(start_row);
 
     #[cfg(debug_assertions)]
     {
@@ -1490,15 +1728,10 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
     }
 
     let cand_src = dfs.cand_src.as_mut_slice();
-    let cand_pos = dfs.cand_pos.as_mut_slice();
-    let cand_len = dfs.cand_len.as_mut_slice();
+    let frames = dfs.frames.as_mut_slice();
     let path_rows = dfs.path_rows.as_mut_slice();
 
-    let mut x = the_node;
-    for i in (0..curr_row).rev() {
-        path_rows[i] = q.row(x);
-        x = q.parent(x);
-    }
+    q.fill_path_rows(the_node, &mut path_rows[..curr_row]);
     row_phase += 1;
     if row_phase == p {
         row_phase = 0;
@@ -1506,45 +1739,49 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
 
     let ext_index = q.ext_index_load(active_idx) as usize;
     if ext_index > 1 {
-        let ext_copy = {
-            let guard = q.ext_rows_lock().lock().expect("ext_rows mutex");
-            guard[ext_index].clone()
-        };
-        if let Some(ext_rows) = ext_copy {
-            let mut match_flag = true;
-            let mut y = the_node;
-            let s_row = usize::from(ext_rows[1]) + 1;
-            for i in 0..(2 * p) {
-                if ext_rows[s_row - i] != q.row(y) {
-                    eprintln!(
-                        "Warning: non-matching rows detected at node {the_node} in depthFirst()"
-                    );
-                    match_flag = false;
-                    break;
+        let taken = {
+            let mut guard = q.ext_rows_lock().lock().expect("ext_rows mutex");
+            if let Some(ref er) = guard[ext_index] {
+                let mut match_flag = true;
+                let s_row = usize::from(er[1]) + 1;
+                for i in 0..(2 * p) {
+                    if er[s_row - i] != path_rows[curr_row - 1 - i] {
+                        eprintln!(
+                            "Warning: non-matching rows detected at node {the_node} in depthFirst()"
+                        );
+                        match_flag = false;
+                        break;
+                    }
                 }
-                y = q.parent(y);
-            }
-            let reload = if match_flag {
-                reload_extension(
-                    tables, phases, worker, memusage, start_row, row_phase, how_deep, &ext_rows,
-                    cand_src, cand_pos, cand_len, path_rows,
-                )
+                if match_flag && usize::from(er[0]) >= how_deep + usize::from(er[1]) {
+                    // Extension already covers `how_deep`; keep saved entry intact (reload == 1).
+                    return (true, false);
+                }
+                let entry = guard[ext_index].take();
+                if match_flag { entry } else { None }
             } else {
-                -1
-            };
-            if reload == 1 {
-                return true;
+                None
             }
+        };
+        if let Some(ext_rows) = taken {
+            let reload = reload_extension(
+                tables, phases, worker, memusage, start_row, row_phase, how_deep, &ext_rows,
+                cand_src, frames, path_rows,
+            );
             if reload == 0 {
                 curr_row = start_row + usize::from(ext_rows[0]) - usize::from(ext_rows[1]) + 1;
                 row_phase = (row_phase + curr_row - start_row) % p;
-            } else if match_flag {
+                for r in start_row..=curr_row {
+                    worker.forget_level(r);
+                }
+            } else if reload < 0 {
                 eprintln!("Warning: invalid extension row at node {the_node} in depthFirst()");
             }
-            q.ext_rows_lock().lock().expect("ext_rows mutex")[ext_index] = None;
         }
     }
-    q.ext_index_store(active_idx, 0);
+    if ext_index != 0 {
+        q.ext_index_store(active_idx, 0);
+    }
 
     let (src, len) = fetch_successors_mode::<W, MODE>(
         tables,
@@ -1556,40 +1793,49 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
         curr_row,
     );
     cand_src[curr_row] = src;
-    cand_pos[curr_row] = 0;
-    cand_len[curr_row] = len;
+    let mut cur_idx = 0usize;
+    let mut cur_len = len;
+    frames[curr_row] = DfsFrame {
+        idx: 0,
+        len: len as u16,
+    };
 
     let max_row = start_row + how_deep;
     debug_assert!(max_row + 1 < path_rows.len());
+    let mut longest_thresh = longest.load(Ordering::Relaxed);
 
     loop {
-        debug_assert!(curr_row < cand_pos.len());
-        // SAFETY: `curr_row` stays within `start_row..=max_row`, strictly `< stack_len`.
-        let (pos, clen) = unsafe {
-            (
-                *cand_pos.get_unchecked(curr_row),
-                *cand_len.get_unchecked(curr_row),
-            )
-        };
-        if pos >= clen {
+        if cur_idx >= cur_len {
             curr_row -= 1;
             if row_phase == 0 {
                 row_phase = p;
             }
             row_phase -= 1;
             if curr_row < start_row {
-                return false;
+                return (false, false);
             }
+            // SAFETY: `curr_row` is in `start_row..=max_row < frames.len()`.
+            let f = unsafe { *frames.get_unchecked(curr_row) };
+            cur_idx = usize::from(f.idx);
+            cur_len = usize::from(f.len);
             continue;
         }
 
-        // SAFETY: `curr_row < cand_pos.len()`, `pos < clen`.
+        let pos = cur_idx;
+        cur_idx = pos + 1;
+        // SAFETY: `curr_row < frames.len()`, `pos < cur_len`.
         let cand_val = unsafe {
-            *cand_pos.get_unchecked_mut(curr_row) = pos + 1;
             if MODE == MODE_PAIR {
-                match *cand_src.get_unchecked(curr_row) {
-                    CandSrc::Arena(ptr, _) => *ptr.add(pos),
-                    _ => std::hint::unreachable_unchecked(),
+                if W <= U8_MAX_WIDTH {
+                    match *cand_src.get_unchecked(curr_row) {
+                        CandSrc::ArenaU8(ptr, _) => u16::from(*ptr.add(pos)),
+                        _ => std::hint::unreachable_unchecked(),
+                    }
+                } else {
+                    match *cand_src.get_unchecked(curr_row) {
+                        CandSrc::ArenaU16(ptr, _) => *ptr.add(pos),
+                        _ => std::hint::unreachable_unchecked(),
+                    }
                 }
             } else if MODE == MODE_FACTORED || MODE == MODE_SPLIT {
                 *worker
@@ -1598,7 +1844,8 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
                     .get_unchecked(pos)
             } else {
                 match *cand_src.get_unchecked(curr_row) {
-                    CandSrc::Arena(ptr, _) => *ptr.add(pos),
+                    CandSrc::ArenaU8(ptr, _) => u16::from(*ptr.add(pos)),
+                    CandSrc::ArenaU16(ptr, _) => *ptr.add(pos),
                     CandSrc::LevelBuf(_) => *worker
                         .level_decode_bufs
                         .get_unchecked(curr_row)
@@ -1625,10 +1872,19 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
             continue;
         }
 
+        // Persist current frame index before descending.
+        // SAFETY: `curr_row <= max_row < frames.len()`.
+        unsafe {
+            *frames.get_unchecked_mut(curr_row) = DfsFrame {
+                idx: cur_idx as u16,
+                len: cur_len as u16,
+            };
+        }
+
         curr_row += 1;
         worker.forget_level(curr_row);
         let reached = node_depth + (curr_row - start_row) as i64;
-        if reached > longest.load(Ordering::Relaxed) {
+        if reached > longest_thresh {
             q.record_longest_partial(
                 output,
                 longest,
@@ -1640,6 +1896,7 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
                 curr_row,
                 aborting,
             );
+            longest_thresh = longest.load(Ordering::Relaxed);
         }
 
         row_phase += 1;
@@ -1647,11 +1904,7 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
             row_phase = 0;
         }
 
-        if force_exit.load(Ordering::Relaxed)
-            || (params[P_EARLYEXIT] != 0
-                && remaining_items.load(Ordering::Relaxed) < early_exit
-                && passed.load(Ordering::Relaxed) != 0)
-        {
+        if stop_flag.load(Ordering::Relaxed) {
             q.ext_index_store(active_idx, 1);
             let early_how_deep = (curr_row - start_row) as i32 - 1;
             if early_how_deep >= params[P_MINEXTENSION] {
@@ -1663,27 +1916,26 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
                     aborting,
                 );
             }
-            return true;
+            return (true, false);
         }
 
         if curr_row > max_row {
-            passed.fetch_add(1, Ordering::Relaxed);
             q.ext_index_store(active_idx, 1);
             if (how_deep as i32) >= params[P_MINEXTENSION] {
                 q.save_extension(active_idx, start_row, how_deep, path_rows, aborting);
             }
             if params[P_PRINTDEEP] == 0 {
-                return true;
+                return (true, true);
             }
             for i in 1..=p {
                 if path_rows[curr_row - i] != 0 {
-                    return true;
+                    return (true, true);
                 }
             }
             let base_row = curr_row - p;
             for i in 1..=p {
                 if tables.causes_birth[usize::from(path_rows[base_row - i])] != 0 {
-                    return true;
+                    return (true, true);
                 }
             }
             q.report_success(
@@ -1696,9 +1948,9 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
                 aborting,
             );
             if aborting.load(Ordering::Relaxed) != 0 {
-                force_exit.store(true, Ordering::SeqCst);
+                stop_flag.store(true, Ordering::Release);
             }
-            return true;
+            return (true, true);
         }
 
         // SAFETY: `curr_row <= max_row < path_rows.len()`, and `curr_row >= start_row = 2 * p + 1`.
@@ -1717,9 +1969,9 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
         // SAFETY: `curr_row <= max_row < stack_len`.
         unsafe {
             *cand_src.get_unchecked_mut(curr_row) = src;
-            *cand_pos.get_unchecked_mut(curr_row) = 0;
-            *cand_len.get_unchecked_mut(curr_row) = len;
         }
+        cur_idx = 0;
+        cur_len = len;
     }
 }
 
@@ -1729,6 +1981,7 @@ struct ParallelQueueView<'a> {
     active_rows: &'a [AtomicU16],
     q_head: Node,
     base: &'a [Node],
+    parents: Option<&'a [Node]>,
     base_bits: usize,
     width: usize,
     row_bits: Row,
@@ -1762,8 +2015,28 @@ impl ParallelQueueView<'_> {
 
     #[inline(always)]
     fn parent(&self, i: Node) -> Node {
-        let cell = self.raw_cell(i);
-        self.base[(i as usize) >> self.base_bits] + u32::from(cell >> self.width)
+        if let Some(parents) = self.parents {
+            parents[i as usize]
+        } else {
+            let cell = self.raw_cell(i);
+            self.base[(i as usize) >> self.base_bits] + u32::from(cell >> self.width)
+        }
+    }
+
+    #[inline(always)]
+    fn fill_path_rows(&self, mut x: Node, dst: &mut [Row]) {
+        if let Some(parents) = self.parents {
+            for slot in dst.iter_mut().rev() {
+                *slot = self.raw_cell(x) & self.row_bits;
+                x = parents[x as usize];
+            }
+        } else {
+            for slot in dst.iter_mut().rev() {
+                let cell = self.raw_cell(x);
+                *slot = cell & self.row_bits;
+                x = self.base[(x as usize) >> self.base_bits] + u32::from(cell >> self.width);
+            }
+        }
     }
 
     #[inline(always)]
@@ -1802,13 +2075,17 @@ impl ParallelQueueView<'_> {
             n_rows_in_state: self.n_rows_in_state,
             q_size: self.q_size,
             base_bits: 0,
+            base_mask: 0,
             row_bits: self.row_bits,
             max_parent_offset: 0,
             hash_mask: 0,
+            hash_r_mult: 0,
             symmetry: self.symmetry,
             full_period: self.full_period,
+            flat_parents: false,
             rows,
             base,
+            parents: Vec::new(),
             seen_hash: None,
             q_head: 0,
             q_tail: len as u32,
@@ -1816,6 +2093,8 @@ impl ParallelQueueView<'_> {
             q_end: len as u32,
             queue_phase: self.peek_phase(the_node),
             next_rephase: len as u32,
+            head_depth: len as i64,
+            tail_depth: len as i64,
             ext_rows: Mutex::new(Vec::new()),
             ext_index: Vec::new(),
             ext_q_head: 0,
@@ -1836,6 +2115,11 @@ impl DfsQueue for &ParallelQueueView<'_> {
     #[inline(always)]
     fn parent(&self, i: Node) -> Node {
         ParallelQueueView::parent(self, i)
+    }
+
+    #[inline(always)]
+    fn fill_path_rows(&self, x: Node, dst: &mut [Row]) {
+        ParallelQueueView::fill_path_rows(self, x, dst);
     }
 
     #[inline(always)]

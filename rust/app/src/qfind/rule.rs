@@ -481,6 +481,95 @@ impl RuleEval {
         row4
     }
 
+    /// Batched evolution of `row3 in 0..out.len()` for a fixed `(row1, row2)` pair,
+    /// hoisting row1/row2 symmetry and boundary setup out of the inner loop.
+    pub fn evolve_row_batch(&self, row1: i32, row2: i32, out: &mut [i32]) {
+        let w = self.width;
+        let check_b_gutter = self.boundary_sym == SYM_GUTTER && self.gutter_skew == 0;
+        let check_s_gutter = self.symmetry == SYM_GUTTER && self.gutter_skew == 0;
+        let check_b_undef = self.boundary_sym == SYM_UNDEF;
+        let check_s_asym = self.symmetry == SYM_ASYM;
+        let sym_mirror = self.symmetry == SYM_ODD || self.symmetry == SYM_EVEN;
+        let sym_shift = usize::from(self.symmetry == SYM_ODD);
+        let boundary_mirror = self.boundary_sym == SYM_ODD || self.boundary_sym == SYM_EVEN;
+        let bs = w.saturating_sub(1 + usize::from(self.boundary_sym == SYM_ODD));
+
+        let r1_top = row1 >> (w - 1);
+        let r2_top = row2 >> (w - 1);
+        let r1_low = row1 & 1;
+        let r2_low = row2 & 1;
+        let r1s = if sym_mirror {
+            (row1 << 1) + ((row1 >> sym_shift) & 1)
+        } else {
+            row1 << 1
+        };
+        let r2s = if sym_mirror {
+            (row2 << 1) + ((row2 >> sym_shift) & 1)
+        } else {
+            row2 << 1
+        };
+        let r1_ext = if boundary_mirror {
+            row1 + (((row1 >> bs) & 1) << w)
+        } else {
+            row1
+        };
+        let r2_ext = if boundary_mirror {
+            row2 + (((row2 >> bs) & 1) << w)
+        } else {
+            row2
+        };
+
+        for (r3_idx, slot) in out.iter_mut().enumerate() {
+            let row3 = r3_idx as i32;
+            if check_b_gutter {
+                let the_bit = r1_top + (r2_top << 1) + ((row3 >> (w - 1)) << 2);
+                if self.evolve_bit(the_bit, 0, the_bit) != 0 {
+                    *slot = -1;
+                    continue;
+                }
+            }
+            if check_s_gutter {
+                let the_bit = r1_low + (r2_low << 1) + ((row3 & 1) << 2);
+                if self.evolve_bit(the_bit, 0, the_bit) != 0 {
+                    *slot = -1;
+                    continue;
+                }
+            }
+            if check_b_undef && self.evolve_bit_shift(row1, row2, row3, w - 1) != 0 {
+                *slot = -1;
+                continue;
+            }
+            if check_s_asym && self.evolve_bit(row1 << 2, row2 << 2, row3 << 2) != 0 {
+                *slot = -1;
+                continue;
+            }
+            let r3s = if sym_mirror {
+                (row3 << 1) + ((row3 >> sym_shift) & 1)
+            } else {
+                row3 << 1
+            };
+            let mut row4 = self.evolve_bit(r1s, r2s, r3s);
+            if row4 == -1 {
+                *slot = -1;
+                continue;
+            }
+            let r3_ext = if boundary_mirror {
+                row3 + (((row3 >> bs) & 1) << w)
+            } else {
+                row3
+            };
+            for j in 1..w {
+                let the_bit = self.evolve_bit_shift(r1_ext, r2_ext, r3_ext, j - 1);
+                if the_bit == -1 {
+                    row4 = -1;
+                    break;
+                }
+                row4 += the_bit << j;
+            }
+            *slot = row4;
+        }
+    }
+
     pub fn evolve_row_high(&self, mut row1: i32, mut row2: i32, mut row3: i32, bits: usize) -> i32 {
         let w = self.width;
         if self.boundary_sym == SYM_GUTTER && self.gutter_skew == 0 {
@@ -612,16 +701,7 @@ impl RuleEval {
 }
 
 pub fn sort_rows(rows: &mut [u16], weights: &[u32]) {
-    for i in 1..rows.len() {
-        let t = rows[i];
-        let wt = weights[t as usize];
-        let mut j = i;
-        while j > 0 && weights[rows[j - 1] as usize] < wt {
-            rows[j] = rows[j - 1];
-            j -= 1;
-        }
-        rows[j] = t;
-    }
+    rows.sort_by(|&a, &b| weights[b as usize].cmp(&weights[a as usize]));
 }
 
 pub fn make_flip(width: usize) -> Vec<u16> {

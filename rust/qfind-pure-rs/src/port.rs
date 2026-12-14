@@ -49,8 +49,7 @@ pub fn qfind_hash_table_bytes(data: &[u8]) -> u32 {
     let mut h2 = 0xA409_3822_299F_31D0u64;
     let mut h3 = 0x082E_FA98_EC4E_6C89u64;
 
-    let chunks = data.chunks_exact(32);
-    let mut tail = chunks.remainder();
+    let (chunks, mut tail) = data.as_chunks::<32>();
     for chunk in chunks {
         let v0 = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
         let v1 = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
@@ -79,7 +78,7 @@ pub fn qfind_hash_table_bytes(data: &[u8]) -> u32 {
 }
 
 /// Port of `size_t qfind_split_cache_slot(uint64_t key, uint32_t bits)` (`current/pure/qfind_pure.c:69`).
-#[inline]
+#[inline(always)]
 pub fn qfind_split_cache_slot(key: u64, bits: u32) -> usize {
     if bits == 0 {
         return 0;

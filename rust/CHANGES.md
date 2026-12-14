@@ -52,9 +52,9 @@ The binary is written to `rust/app/target/release/qfind`.
 | `[profile.dev] opt-level = 2` | Keeps `cargo test` and debug runs fast enough for the CLI replay suite while retaining `debug_assert!` checks. |
 
 **CLI and feature parity.**
-- All runtime options from `current/qfind.c` are supported (`-r`, `-v`, `-w`, `-s`, `-o`, `-f`, `-t`, `-q`, `-h`, `-b`, `-c`, `-i`, `-n`, `-g`, `-m`, `-e`, `-l`, `-j`, `-a`, `-d`, `-p`, `--fixed-depth`, `--disable-early-exit`, `--disable-subperiod`, `--lookahead-depth`, `--lookahead-method`, `--lookahead-budget`, `--split-cache-bits`, `--tables`, `--help`, and dump/reload).
+- All runtime options from `current/qfind.c` are supported (`-r`, `-v`, `-w`, `-s`, `-o`, `-f`, `-t`, `-q`, `-h`, `-b`, `-c`, `-i`, `-n`, `-g`, `-m`, `-e`, `-l`, `-j`, `-a`, `-d`, `-p`, `--fixed-depth`, `--disable-early-exit`, `--disable-subperiod`, `--lookahead-depth`, `--lookahead-method`, `--lookahead-budget`, `--split-cache-bits`, `--tables`, `--help`, and dump/reload), plus the Rust-port `--flat-parents` flag (section 11.1, O16) selecting the flat `parents: Vec<u32>` queue backend with `.dmp` re-indexing.
 - Raw `std::env::args_os().skip(1)` is parsed directly so `--` and legacy flag shapes match C's `getopt`/manual parser byte for byte.
-- `-DINNER_SPLIT` is always enabled in factored cone lookahead (matching the shipped C build). Compile-time auditing/experimental C macros (`-DLA_VERIFY`, `-DPACKLISTS`, `-DFACTORED_SORTED`, `-DPERIOD`/`-DOFFSET`) were not ported (`ADR-001` in `rust/DECISIONS.md`).
+- `-DINNER_SPLIT` is always enabled in factored cone lookahead (matching the shipped C build). The differential lookahead oracle is available via `--features la-verify` (section 9.1, Phase 0). Experimental compile-time C macros (`-DPACKLISTS`, `-DFACTORED_SORTED`, `-DPERIOD`/`-DOFFSET`) were not ported (`ADR-001` in `rust/DECISIONS.md`).
 
 ---
 
@@ -195,8 +195,9 @@ The monolithic `current/qfind.c` + `current/common.h` (~4,300 lines) is split in
 |---|---|
 | `RUSTFLAGS="-C target-cpu=native"` | Tested on `aarch64` Linux: `26.04 s` vs `25.87 s` on `tools/tests.sh` (within noise; no measurable gain) [measured]. Not required for release builds. |
 | `const BUDGETED: bool` specialization of `look_ahead_fast_pair` | Not yet applied. Would remove budget-counter checks on the default unbudgeted `cone` path [inferred]. |
-| Unchecked stack arrays in `depth_first_single` | Not yet applied. `depth_first_single` indexes `path_rows`, `cand_src`, `cand_pos`, `cand_len` per depth level [inferred]. |
-| Reusing `WorkerScratch` deepening buffers across passes | Not yet applied. Minor allocation savings between deepenings [inferred]. |
+| Unchecked stack arrays in `depth_first_single` | Applied in Wave 1 (O8) and further shrunk to 4 B `DfsFrame { idx: u16, len: u16 }` in Wave 2 (O15) [verified]. |
+| Reusing `WorkerScratch` deepening buffers across passes | Applied in Wave 1 (O8, per-worker `DfsScratch`) and aligned to 128 B in Wave 2 (O15) [verified]. |
+| Wave 2 future improvements | Deferred unless profiling justifies them: explicit `aarch64` NEON/SVE2 `lookup_and_intersects_w` intrinsics, NUMA-aware table replication for `>= 32`-thread multi-socket hosts, PGO/BOLT build workflow, and Stage 8 triage items (two-tier `deepen()` chunking, `u8`-offset paged queue encoding, demand-driven `SplitCache` resizing, `bfs_precompute`/`process()` pipelining). |
 
 ---
 
@@ -208,7 +209,8 @@ The monolithic `current/qfind.c` + `current/common.h` (~4,300 lines) is split in
 - `rust/DECISIONS.md`, `rust/MAP.md`, `rust/PORT_MAP.md`, `rust/HANDOFF.md`: migration ADRs, architecture map, and verification record.
 - `tools/tests.sh`: 12-search benchmark runner comparing any `qfind` binary against the `tools/regress.sh` search set.
 - `tools/bench_classes.sh`: interleaved 4-class benchmark & optional `perf stat` harness comparing `current/qfind.c` (`-DINNER_SPLIT`) against `rust/app/target/release/qfind` across priority classes (a)–(d).
-- `docs/designs/qfind-rust-optimizations.md`: design specification for the phased Rust optimizations.
+- `docs/designs/qfind-rust-optimizations.md`: Wave 1 design specification (Phase 0, O1–O11).
+- `docs/designs/qfind-rust-optimizations-wave2.md`: Wave 2 design specification (O12–O18).
 - `current/qfind.c`, `current/common.h`, `current/CHANGES.md`: untouched C reference implementation and its optimization log.
 
 ---
@@ -280,3 +282,45 @@ Implemented Sections 5 and 6 of `docs/designs/qfind-rust-optimizations.md` and a
 - `cargo test --bin qfind`: **8/8 passed** [verified].
 - `--features la-verify`: **0 mismatches** across `c/3` (pair, factored, split, hybrid), `2c/5`, `c/5 w8` (pair, split), `c/6 w7`, `c/7 w6` (pair, factored), and `c/10 w4` [verified].
 - `rust-anything app replay . --build rust/app/target/release/qfind`: **341/341 passed** [verified].
+
+---
+
+## 11. Fourth-round / Wave 2 optimizations (O12–O18)
+
+Implemented all 5 phases of `docs/designs/qfind-rust-optimizations-wave2.md` (tracks O12–O18) on the same 4-core `aarch64` Linux host (`rustc 1.100.0`, `gcc 12.2.0 -DINNER_SPLIT`):
+
+### 11.1 Summary of changes
+
+| ID | File(s) | Change |
+|---|---|---|
+| **O12** | `sys.rs`, `tables.rs`, `lookahead.rs` | Added shared `CachePadded<T>` (`#[repr(align(128))]`), unified `AlignedMmap` (2 MiB-aligned Linux `mmap` + `madvise(MADV_HUGEPAGE)` for allocations `>= 2 MiB`, demand-zeroed `mmap` on macOS, 4 KiB fallback, `Drop` `munmap`), and `AlignedBuf<T>`. Backed `PairTables` chunks, `FactoredTables` flat buffers (`14–176 MiB` at `w = 12–14`), and `SplitCacheTable` (`meta`, `sets`; `1,152 MiB` at 22 bits) with aligned hugepage-eligible buffers [verified]. |
+| **O13** | `tables.rs`, `lookahead.rs`, `mod.rs` | Shrunk `FactoredTables::{low,high}_half_offsets` and `FactoredInner23::{o23l,o23h}` from `u16` to `u8` (cutting `FactoredTables` footprint by 36%, with mask-guarded `fac_wrap_len` 256-wrap decode at `half_bucket`, `split_half_set`, `split_half_set_w` for `w = 13–14`); pre-unioned `M_l[u]` (zero-copy when `t23 - s23 == 1`, `a_l == 0x0F` early break) and lazy `M_h[u]` masks in `prepare_inner_23_w` with `keep11` `m22` passthrough, redundant `has_row_w` removal, empty-`l12` skip, and bit-15 (`0x8000`, asserting `W <= 14`) dead-`i12` marking in `look_ahead_fast_factored_w`; shrunk `SplitLevel` from ~1,136 B to ~144 B zero-copy slices into immutable `FactoredTables` + inline `single13_l/h: u8` with `split_build_w` (`built0`/`built1` staging, `sl.empty` fast exit); eliminated 512 B `res22`/`sh22` zeroing and redundant `set.fill(0)` in `split_half_set_w`; added fused `SplitCache::lookup_and_intersects_w` (eliminating 128 B stack copy on `long_slice`), single-element `short_slice` fast path, precomputed `shift = 64 - bits`, `PF_SET_DIST = 2` set prefetching, and hoisted `x86_64` AVX2 dispatch. *Measured tuning vs. design:* restricted `split_cache.init_eager()` to pure split mode (`use_split_lookahead == 1`), keeping hybrid mode (`== 2`) lazy so `w = 11` runs do not fault 260 MB of unused `SplitCache` [measured, verified]. |
+| **O14** | `tables.rs`, `lookahead.rs`, `search.rs`, `mod.rs` | Added 3-tier 8-byte-aligned `PairTables`: `W <= 7` flat `u8` (`FLAT_MAX_WIDTH = 7`, ~245 B/table vs ~354 B compressed `u16`, eliminating `bucket_rank_w`/`popcnt`), `W = 8` compressed `u8` (retaining `data_base: u16` and mask-guarded 256-wrap decode, ~47% smaller: `19 MB` vs `29 MB` RSS on `c/5 w8`), `W >= 9` compressed `u16` (dropping `data_base`); updated `depth_first_core`/`fetch_successors_mode` for `u8` entries; fused `has_row_w` + `bucket_rank_w` into one `u64` load in `bucket_find_w`; wrapped `PairTables::writer` in `CachePadded` and stored `(hash32, row12 + 1)` with under-lock double-check in `dedupe`; shrunk `LookaheadLevel` (dropped `row_a1`, `u16` rows, split pair/factored storage, hoisted base pointer, removed inner `row13_known` branch); added per-level incremental `U33[i12]` bitsets + `done_i13` watermark + `mask22` intersection + `DEAD_TABLE_PTR` marking in `look_ahead_fast_pair_w` (`W <= 9`) and direct `mask22` vs `table33` header-mask testing in `look_ahead_c3_pair_w` (`W <= 9`). *Measured tuning vs. design:* capped eager `PairTables::prebuild_all` (`table_for_prebuilt_w`) at `W <= 5` (keeping `W = 6..=7` flat `u8` layout lazy), because prebuilding all `16,384` `W = 7` pairs added ~25 ms startup overhead and regressed short 5–10 ms `W = 7` searches by `+180%`–`+528%` [measured, verified]. |
+| **O15** | `search.rs`, `lookahead.rs` | Replaced `worker.forget_all()` with targeted `worker.forget_level(start_row)` (and `start_row..=curr_row` on `reload == 0`); padded `PoolShared` into 3 `CachePadded` sections, switched `generation` to `store(next_gen, SeqCst)`, and replaced static `2048` spin with ~1 ms wall-time ceiling (checked every 1,024 iterations, capped to 64 when `num_threads >= available_parallelism()`); packed `(active_workers: u32, any_passed: u32)` into `CachePadded<AtomicU64>` `drain_state` + single `stop_flag.load(Relaxed)` in `depth_first_core` (with `CachePadded` `cursor`/`stop_flag` and worker-local `passed_any`); ensured `level_decode_bufs.len() >= stack_len` per `deepen()`, shrunk `DfsFrame` to 4 B `{ idx: u16, len: u16 }` (zero `unsafe`), and aligned `DfsScratch`/`WorkerScratch` to 128 B; guarded `ext_index_store(active_idx, 0)` on `ext_index != 0` and checked `er[0] >= how_deep + er[1]` before `.take()` on `ext_index > 1`; cached `longest_row_thresh` and padded `SearchContext::longest`; fused `ParallelQueueView::fill_path_rows`; padded `bfs_precompute_worker` `pre_res` stride to 128 B with unchecked writes [verified]. |
+| **O16** | `queue.rs`, `search.rs`, `params.rs`, `dump.rs` | Precomputed `hash_r_mult` and `VisitedPrefix { tail_hash, all_zero_ancestors }` for `O(1)` incremental `seen_hash_from_tail` and `path_rows`-backed `is_visited_with_prefix` (including `SYM_ASYM`); tracked `queue_depth` in `O(1)` across `rephase()`, `dequeue()`, and dump load (`current_depth()`); checked `pre_res[off + i] != 0` **before** `is_visited()` in `process()`, used `ext_rows.get_mut()` on single-threaded `process()`, and specialized the inner lookahead call on `-t 1..=3`; cached `tail_hash` in `do_compact_part2`, added `path_rows` fast path to `terminal()`, precomputed `base_mask`, separated `enqueue_raw()` to shrink `ext_index` from `2*q_size + 1` to `q_size + 1`, bounded `ext_index` compaction by `ext_q_tail`, and fixed the latent `i - 1 == j` overwrite bug when `ext_index[q_size - 1] != 0`; added long-only `--flat-parents` (`FlatParents { rows: Vec<u16>, parents: Vec<u32> }`) queue backend with linear-pass `flat_to_paged` / `paged_to_flat` `.dmp` re-indexing [verified]. |
+| **O17** | `rust/qfind-pure-rs/src/port.rs`, `lookahead.rs` | Added `#[inline(always)]` to `qfind_split_cache_slot` and switched `qfind_hash_table_bytes` to `as_chunks::<32>()` (preserving `#![forbid(unsafe_code)]` and strict C-port scope in `qfind-pure-rs`), keeping the private precomputed-shift helper in `lookahead.rs` with a bit-exact `split_cache_slot_shift_matches_pure_port` unit test [verified]. |
+| **O18** | `dump.rs`, `queue.rs`, `mod.rs`, `rule.rs` | Cold-path housekeeping: streamed `load_params`/`load_state` through `BufReader` and performed `split_state` in memory via `Queue::clone_for_split()`; removed redundant startup `queue.reset_hash()` on freshly zeroed tables and fixed `-c 0` `cache_mem` accounting; added batched `RuleEval::evolve_row_batch` table construction and replaced quadratic `sort_rows` with stable `O(N log N)` `slice::sort_by` [verified]. |
+
+### 11.2 Final 4-class results (`tools/bench_classes.sh --rounds 5` vs C `-DINNER_SPLIT`)
+
+| Class | Pre-Wave-2 (5-rd) | Wave 2 Goal | Wave 2 Actual (5-rd geomean) | Highlights |
+|---|---|---|---|---|
+| **(a) `< c/6`, high width (`w = 10–12`)** | `0.823x` (−17.7%) | `<= 0.72x` | **`0.813x` (−18.7%)** | `a_c7_w10_fac` −16.9%, `a_c8_w10_fac` −11.6%, `a_c7_w12_spl` **−27.9%** (`1.51 s` vs `2.10 s`), `a_c8_w12_spl` **−34.4%** (`1.47 s` vs `2.24 s`) |
+| **(b) `>= c/6`, low width (`w = 5–8`)** | `0.942x` (−5.8%) | `<= 0.85x` (all `< 1.00x`) | **`0.677x` (−32.3%)** | All benchmarks `< 1.00x`: `b_c3_w7_odd_t4` **−66.3%**, `b_c4_w7_odd_t4` **−50.8%** (`0.51 s` vs `1.03 s`), `b_c5_w8_odd_t4` **−30.7%** (`1.66 s` vs `2.39 s`, peak RSS `19 MB` vs `29 MB`), `b_c6_w7_even_t4` **−31.3%** (`2.38 s` vs `3.46 s`) |
+| **(c) `< c/6`, low width (`w = 4–7`)** | `0.853x` (−14.7%) | `<= 0.75x` | **`0.667x` (−33.3%)** | `c_c7_w6_odd_t1` **−33.5%**, `c_2c7_w6_even_t1` **−41.4%**, `c_c7_w7_even_t4` **−23.9%** (`9.76 s` vs `12.83 s`), `c_c8_w6_odd_t1` **−30.1%**, `c_c10_w4_even_t4` **−37.7%**, `c_c10_w5_even_t4` **−31.9%** (`4.83 s` vs `7.08 s`) |
+| **(d) `>= c/6`, high width (`w = 10–12`)** | `0.700x` (−30.0%) | `<= 0.70x` | **`0.732x` (−26.8%)** | `d_c3_w10_even_t4` **−54.6%**, `d_c4_w10_spl_t4` −12.4%, `d_c5_w11_fac_t4` −22.8%, `d_c5_w12_spl_t4` −18.3%, `d_c6_w10_fac_t4` −16.0% |
+
+### 11.3 A/B evaluations & default decisions
+
+- **Queue layout (`PagedBase` default vs `--flat-parents`):** Mixed (3-round medians: `a_c7_w12_spl` −10.1%, `b_c4_w7_odd` −17.9%, `b_c6_w7_even` −7.0%, `c_c7_w6_odd` −0.2%, but `b_c5_w8_odd` +12.0%, `c_c10_w5_even` +34.6%). Kept `PagedBase` as default and retained `--flat-parents` as an opt-in flag [measured].
+- **Hash bits (`-h 15` default vs `-h 18`):** Mixed (`b_c4_w7_odd` −7.6%, `b_c5_w8_odd` −11.5%, `c_c10_w5_even` −3.9%, but `b_c6_w7_even` +25.2%, `c_c7_w6_odd` +6.5%). Kept `-h 15` as default [measured].
+- **`--split-cache-bits` (`22` vs `23` vs `24`) & RSS on `w = 13, 14`:** `w = 13 c/7` (`bits=22/23/24`: `0.70 s / 0.69 s / 0.71 s`, peak RSS `148–157 MB`); `w = 14 c/3` (`1.07 s / 1.11 s / 1.10 s`, peak RSS `401–479 MB`, well under `< 10 GiB`). Kept `22` as default [measured].
+
+### 11.4 Verification
+
+- `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` on both `rust/app` and `rust/qfind-pure-rs`: **0 warnings** [verified].
+- `cargo test --manifest-path rust/app/Cargo.toml --all-targets`: **15/15 unit tests** (covering `AlignedMmap`, `split_cache_slot_shift`, `u8` 256-wrap decode for `FactoredTables` and `W = 8` `PairTables`, `VisitedPrefix`, `O(1)` `queue_depth`, `ext_index[q_size - 1] != 0` compaction, `FlatParents <-> PagedBase` `.dmp` round-trip, and `U33[i12]` parity) + **341/341 app cases** passed [verified].
+- `rust-anything gate rust/qfind-pure-rs`: **667/667** C-ABI cases passed, `#![forbid(unsafe_code)]` [verified].
+- `--features la-verify`: **0 mismatches** across `W = 4..=14` (pair `W <= 7`, `W = 8..=9`, factored `W = 10` cone & `c/3`, split `W = 10..=14`, `-t 1` and `-t 4`, default and `--flat-parents`) [verified].
+- `rust-anything app replay`: **341/341 passed** [verified].
+- *Environment note:* `perf` and `/usr/bin/time` were not installed on the test host; peak RSS for `w = 13–14` smoke runs was read directly from `/proc/<pid>/status` (`VmHWM`).

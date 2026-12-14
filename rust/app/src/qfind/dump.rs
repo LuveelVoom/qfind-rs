@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::sync::atomic::AtomicI32;
 
 use super::params::{
@@ -208,31 +208,58 @@ fn load_fail(path: &str) -> u8 {
     1
 }
 
+fn read_next_line_trimmed(
+    reader: &mut BufReader<File>,
+    buf: &mut String,
+    path: &str,
+) -> Result<bool, u8> {
+    buf.clear();
+    let n = reader.read_line(buf).map_err(|_| load_fail(path))?;
+    Ok(n > 0)
+}
+
+fn read_next_token(
+    reader: &mut BufReader<File>,
+    line: &mut String,
+    tok_buf: &mut Vec<String>,
+    path: &str,
+) -> Result<String, u8> {
+    loop {
+        if let Some(tok) = tok_buf.pop() {
+            return Ok(tok);
+        }
+        if !read_next_line_trimmed(reader, line, path)? {
+            return Err(load_fail(path));
+        }
+        tok_buf.extend(line.split_whitespace().rev().map(str::to_owned));
+    }
+}
+
 pub fn load_params(cfg: &mut Config) -> Result<(), u8> {
     let path = cfg.load_file.clone();
-    let content = std::fs::read_to_string(&path).map_err(|_| load_fail(&path))?;
-    let mut tokens = content.split_whitespace();
+    let file = File::open(&path).map_err(|_| load_fail(&path))?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut tok_buf = Vec::new();
 
-    let ver: u64 = tokens
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| load_fail(&path))?;
+    let ver: u64 = read_next_token(&mut reader, &mut line, &mut tok_buf, &path)?
+        .parse()
+        .map_err(|_| load_fail(&path))?;
     if ver != FILEVERSION {
         println!("Incompatible file version");
         return Err(1);
     }
 
-    let rule_tok = tokens.next().ok_or_else(|| load_fail(&path))?;
+    let rule_tok = read_next_token(&mut reader, &mut line, &mut tok_buf, &path)?;
     cfg.rule = rule_tok.chars().take(150).collect();
 
-    let dump_tok = tokens.next().ok_or_else(|| load_fail(&path))?;
+    let dump_tok = read_next_token(&mut reader, &mut line, &mut tok_buf, &path)?;
     cfg.dump_root = dump_tok.chars().take(250).collect();
 
     for slot in &mut cfg.params {
-        *slot = tokens
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| load_fail(&path))?;
+        *slot = read_next_token(&mut reader, &mut line, &mut tok_buf, &path)?
+            .parse()
+            .map_err(|_| load_fail(&path))?;
     }
     Ok(())
 }
@@ -243,39 +270,46 @@ pub fn load_state(
     aborting: &AtomicI32,
 ) -> Result<(Queue, i32), u8> {
     let path = cfg.load_file.clone();
-    let content = std::fs::read_to_string(&path).map_err(|_| load_fail(&path))?;
-    let mut lines = content.lines();
+    let file = File::open(&path).map_err(|_| load_fail(&path))?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+
+    fn read_next_i32(
+        reader: &mut BufReader<File>,
+        buf: &mut String,
+        path: &str,
+    ) -> Result<i32, u8> {
+        if !read_next_line_trimmed(reader, buf, path)? {
+            return Err(load_fail(path));
+        }
+        buf.trim().parse().map_err(|_| load_fail(path))
+    }
+    fn read_next_u64(
+        reader: &mut BufReader<File>,
+        buf: &mut String,
+        path: &str,
+    ) -> Result<u64, u8> {
+        if !read_next_line_trimmed(reader, buf, path)? {
+            return Err(load_fail(path));
+        }
+        buf.trim().parse().map_err(|_| load_fail(path))
+    }
 
     // Skip lines loaded in load_params(): version, rule, dump_root, NUM_PARAMS
-    let _ver: u64 = lines
-        .next()
-        .and_then(|s| s.trim().parse().ok())
-        .ok_or_else(|| load_fail(&path))?;
-    lines.next().ok_or_else(|| load_fail(&path))?;
-    lines.next().ok_or_else(|| load_fail(&path))?;
+    let _ver = read_next_u64(&mut reader, &mut line, &path)?;
+    if !read_next_line_trimmed(&mut reader, &mut line, &path)? {
+        return Err(load_fail(&path));
+    }
+    if !read_next_line_trimmed(&mut reader, &mut line, &path)? {
+        return Err(load_fail(&path));
+    }
     for _ in 0..NUM_PARAMS {
-        let _: i32 = lines
-            .next()
-            .and_then(|s| s.trim().parse().ok())
-            .ok_or_else(|| load_fail(&path))?;
+        let _ = read_next_i32(&mut reader, &mut line, &path)?;
     }
 
-    fn read_next_i32(lines: &mut std::str::Lines<'_>, path: &str) -> Result<i32, u8> {
-        lines
-            .next()
-            .and_then(|s| s.trim().parse().ok())
-            .ok_or_else(|| load_fail(path))
-    }
-    fn read_next_u64(lines: &mut std::str::Lines<'_>, path: &str) -> Result<u64, u8> {
-        lines
-            .next()
-            .and_then(|s| s.trim().parse().ok())
-            .ok_or_else(|| load_fail(path))
-    }
-
-    let width_i = read_next_i32(&mut lines, &path)?;
-    let period_i = read_next_i32(&mut lines, &path)?;
-    let offset_i = read_next_i32(&mut lines, &path)?;
+    let width_i = read_next_i32(&mut reader, &mut line, &path)?;
+    let period_i = read_next_i32(&mut reader, &mut line, &path)?;
+    let offset_i = read_next_i32(&mut reader, &mut line, &path)?;
     if width_i <= 0
         || width_i > super::params::MAXWIDTH as i32
         || period_i <= 0
@@ -287,11 +321,11 @@ pub fn load_state(
     let width = width_i as usize;
     let period = period_i as usize;
     let offset = offset_i as usize;
-    let last_deep = read_next_i32(&mut lines, &path)?;
+    let last_deep = read_next_i32(&mut reader, &mut line, &path)?;
     if cfg.split_num == 0 {
-        tracker.dump_num = read_next_i32(&mut lines, &path)?;
-    } else {
-        lines.next().ok_or_else(|| load_fail(&path))?;
+        tracker.dump_num = read_next_i32(&mut reader, &mut line, &path)?;
+    } else if !read_next_line_trimmed(&mut reader, &mut line, &path)? {
+        return Err(load_fail(&path));
     }
     if cfg.params[P_DUMPMODE] == D_SEQUENTIAL {
         tracker.dump_num = 1;
@@ -300,10 +334,10 @@ pub fn load_state(
     cfg.aborting = 0;
     cfg.params[P_DEPTHLIMIT] = cfg.params[P_QBITS] - 3;
 
-    let mut queue = Queue::allocate(&cfg.params, width, period, offset)?;
+    let mut queue = Queue::allocate(&cfg.params, width, period, offset, cfg.flat_parents)?;
 
-    let q_head_rel_u64 = read_next_u64(&mut lines, &path)?;
-    let q_end_rel_u64 = read_next_u64(&mut lines, &path)?;
+    let q_head_rel_u64 = read_next_u64(&mut reader, &mut line, &path)?;
+    let q_end_rel_u64 = read_next_u64(&mut reader, &mut line, &path)?;
     let q_size = queue.q_size as u32;
     if q_end_rel_u64 > u64::from(q_size) || q_head_rel_u64 > u64::from(q_size) {
         println!("BFS queue is too small for saved state");
@@ -326,7 +360,7 @@ pub fn load_state(
     queue.q_head = q_head;
 
     for i in q_start..q_end {
-        queue.rows[i as usize] = read_next_u64(&mut lines, &path)? as Row;
+        queue.rows[i as usize] = read_next_u64(&mut reader, &mut line, &path)? as Row;
     }
 
     let mut ext_index = 2u32;
@@ -334,17 +368,14 @@ pub fn load_state(
     let max_ext_rows = 1usize << (cfg.params[P_DEPTHLIMIT] as usize + 1);
     {
         let mut ext_rows = queue.ext_rows.lock().expect("ext_rows mutex");
-        while let Some(line) = lines.next() {
+        while read_next_line_trimmed(&mut reader, &mut line, &path)? {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
             let j: u64 = trimmed.parse().map_err(|_| load_fail(&path))?;
             if j == 0 {
-                let count: u64 = lines
-                    .next()
-                    .and_then(|s| s.trim().parse().ok())
-                    .ok_or_else(|| load_fail(&path))?;
+                let count = read_next_u64(&mut reader, &mut line, &path)?;
                 if count > (queue.q_size as u64) - u64::from(queue.ext_q_tail) {
                     return Err(load_fail(&path));
                 }
@@ -364,10 +395,7 @@ pub fn load_state(
             let mut er = vec![0u16; len];
             er[0] = j as u16;
             for slot in &mut er[1..len] {
-                let v: u64 = lines
-                    .next()
-                    .and_then(|s| s.trim().parse().ok())
-                    .ok_or_else(|| load_fail(&path))?;
+                let v = read_next_u64(&mut reader, &mut line, &path)?;
                 *slot = v as u16;
             }
             ext_rows[ext_index as usize] = Some(er);
@@ -486,7 +514,8 @@ pub fn split_state(
     let mut first_dump_num = 0i32;
 
     while curr_node < fixed_q_tail {
-        let (mut piece_q, piece_last_deep) = load_state(cfg, tracker, aborting)?;
+        let mut piece_q = queue.clone_for_split();
+        let piece_last_deep = last_deep;
         let mut j = piece_q.ext_q_head as usize;
         for x in fixed_q_head..curr_node {
             piece_q.make_empty(x);
