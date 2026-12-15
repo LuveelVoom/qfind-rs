@@ -42,14 +42,16 @@ Search options:
                                 from 25% faster to 60% slower depending on the
                                 search.
   --tables <auto|pair|factored> lookup table representation (default: auto =
-                                per-pair below width 10, factored from 10).
+                                per-pair below width 9, factored from 9; also
+                                factored at width 8 with more than 1 thread).
                                 factored needs a few MB instead of about 1.5 GB
                                 at width 10 (about 7x more per extra width) and
-                                is about as fast or faster from width 10; per-pair
-                                is faster below.  Exhaustive either way.
+                                is faster from width 9; per-pair is faster below
+                                with 1 thread.  Exhaustive either way.
   --lookahead-method <auto|cone|split|hybrid>
                                 how the full lookahead test is computed (default:
-                                auto = split from width 12, cone below).  All
+                                auto = split from width 12, or from width 10
+                                at c/6 and slower; cone below).  All
                                 give the same answers, so the search is the same;
                                 only speed differs.  cone: whole rows (cost per
                                 test grows with width); split: low and high half

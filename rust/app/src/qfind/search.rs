@@ -527,11 +527,14 @@ impl SearchContext {
                 (10, 0, true) => run_precompute!(10, MODE_FACTORED),
                 (11, 0, true) => run_precompute!(11, MODE_FACTORED),
                 (12, 0, true) => run_precompute!(12, MODE_FACTORED),
-                (10, 1, _) => run_precompute!(10, MODE_SPLIT),
-                (11, 1, _) => run_precompute!(11, MODE_SPLIT),
-                (12, 1, _) => run_precompute!(12, MODE_SPLIT),
-                (13, 1, _) => run_precompute!(13, MODE_SPLIT),
-                (14, 1, _) => run_precompute!(14, MODE_SPLIT),
+                // MODE_SPLIT draws candidates from factored tables; with per-pair tables
+                // (`--tables pair`) process()/reload_extension() use pair-list order, so
+                // that combination must take the dynamic path to keep candidate order consistent.
+                (10, 1, true) => run_precompute!(10, MODE_SPLIT),
+                (11, 1, true) => run_precompute!(11, MODE_SPLIT),
+                (12, 1, true) => run_precompute!(12, MODE_SPLIT),
+                (13, 1, true) => run_precompute!(13, MODE_SPLIT),
+                (14, 1, true) => run_precompute!(14, MODE_SPLIT),
                 _ => run_precompute!(0, MODE_DYNAMIC),
             }
         } else {
@@ -878,11 +881,11 @@ impl SearchContext {
                     (10, 0, true) => run_single!(10, MODE_FACTORED),
                     (11, 0, true) => run_single!(11, MODE_FACTORED),
                     (12, 0, true) => run_single!(12, MODE_FACTORED),
-                    (10, 1, _) => run_single!(10, MODE_SPLIT),
-                    (11, 1, _) => run_single!(11, MODE_SPLIT),
-                    (12, 1, _) => run_single!(12, MODE_SPLIT),
-                    (13, 1, _) => run_single!(13, MODE_SPLIT),
-                    (14, 1, _) => run_single!(14, MODE_SPLIT),
+                    (10, 1, true) => run_single!(10, MODE_SPLIT),
+                    (11, 1, true) => run_single!(11, MODE_SPLIT),
+                    (12, 1, true) => run_single!(12, MODE_SPLIT),
+                    (13, 1, true) => run_single!(13, MODE_SPLIT),
+                    (14, 1, true) => run_single!(14, MODE_SPLIT),
                     _ => run_single!(0, MODE_DYNAMIC),
                 }
             } else {
@@ -982,11 +985,11 @@ impl SearchContext {
                     (10, 0, true) => run_parallel!(10, MODE_FACTORED),
                     (11, 0, true) => run_parallel!(11, MODE_FACTORED),
                     (12, 0, true) => run_parallel!(12, MODE_FACTORED),
-                    (10, 1, _) => run_parallel!(10, MODE_SPLIT),
-                    (11, 1, _) => run_parallel!(11, MODE_SPLIT),
-                    (12, 1, _) => run_parallel!(12, MODE_SPLIT),
-                    (13, 1, _) => run_parallel!(13, MODE_SPLIT),
-                    (14, 1, _) => run_parallel!(14, MODE_SPLIT),
+                    (10, 1, true) => run_parallel!(10, MODE_SPLIT),
+                    (11, 1, true) => run_parallel!(11, MODE_SPLIT),
+                    (12, 1, true) => run_parallel!(12, MODE_SPLIT),
+                    (13, 1, true) => run_parallel!(13, MODE_SPLIT),
+                    (14, 1, true) => run_parallel!(14, MODE_SPLIT),
                     _ => run_parallel!(0, MODE_DYNAMIC),
                 }
             } else {

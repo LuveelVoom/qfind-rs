@@ -13,6 +13,9 @@ pub const HASHBITS: i32 = 15;
 pub const LOOKAHEAD_BUDGET: i64 = 256;
 pub const SPLIT_CACHE_BITS: i32 = 22;
 pub const SPLIT_AUTO_WIDTH: usize = 12;
+/// Auto split threshold at c/6 and slower (`period >= 6 * offset`), where split beat the factored
+/// cone 1.1-1.6x at widths 10-11 in steady-state runs; at c/4-c/5 the cone stays faster below 12.
+pub const SPLIT_AUTO_WIDTH_SLOW: usize = 10;
 
 pub const P_WIDTH: usize = 0;
 pub const P_PERIOD: usize = 1;
@@ -148,12 +151,14 @@ impl Config {
     }
 
     pub fn choose_table_mode(&mut self, width: usize) {
-        // Auto-select factored tables at `W >= 10`, and also at `W = 8..=9` when multi-threaded
-        // (avoids `PairTableWriter` mutex contention and L3 thrashing across worker threads while
-        // keeping single-threaded `W = 8..=9` behavior identical to C).
+        // Auto-select factored tables at `W >= 9`, and also at `W = 8` when multi-threaded (avoids
+        // `PairTableWriter` mutex contention and L3 thrashing across worker threads). At `W = 9`
+        // factored is faster single-threaded too (1.1-1.5x steady state); at `W = 8` pair is faster
+        // single-threaded. Exhaustive either way, but list order differs from per-pair tables, so
+        // `-t 1` output at `W = 9` no longer matches C line for line.
         self.use_factored = self.table_mode == 2
             || (self.table_mode == 0
-                && (width >= 10 || (width >= 8 && self.params[P_NUMTHREADS] > 1)));
+                && (width >= 9 || (width == 8 && self.params[P_NUMTHREADS] > 1)));
         if self.use_factored && width < 4 {
             if self.table_mode == 2 {
                 eprintln!("Warning: factored tables need width >= 4; using per-pair tables.");
@@ -164,7 +169,10 @@ impl Config {
             1 => 0,
             2 => 1,
             3 => 2,
-            _ => i32::from(width >= SPLIT_AUTO_WIDTH),
+            _ => {
+                let slow = self.params[P_PERIOD] >= 6 * self.params[P_OFFSET];
+                i32::from(width >= SPLIT_AUTO_WIDTH || (slow && width >= SPLIT_AUTO_WIDTH_SLOW))
+            }
         };
         if self.use_split_lookahead != 0 && width < 4 {
             self.use_split_lookahead = 0;
@@ -226,14 +234,16 @@ pub fn print_help() {
             "                                from 25% faster to 60% slower depending on the\n",
             "                                search.\n",
             "  --tables <auto|pair|factored> lookup table representation (default: auto =\n",
-            "                                per-pair below width 10, factored from 10).\n",
+            "                                per-pair below width 9, factored from 9; also\n",
+            "                                factored at width 8 with more than 1 thread).\n",
             "                                factored needs a few MB instead of about 1.5 GB\n",
             "                                at width 10 (about 7x more per extra width) and\n",
-            "                                is about as fast or faster from width 10; per-pair\n",
-            "                                is faster below.  Exhaustive either way.\n",
+            "                                is faster from width 9; per-pair is faster below\n",
+            "                                with 1 thread.  Exhaustive either way.\n",
             "  --lookahead-method <auto|cone|split|hybrid>\n",
             "                                how the full lookahead test is computed (default:\n",
-            "                                auto = split from width 12, cone below).  All\n",
+            "                                auto = split from width 12, or from width 10\n",
+            "                                at c/6 and slower; cone below).  All\n",
             "                                give the same answers, so the search is the same;\n",
             "                                only speed differs.  cone: whole rows (cost per\n",
             "                                test grows with width); split: low and high half\n",
