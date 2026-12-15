@@ -370,7 +370,7 @@ impl OutputState {
                 if ext_idx > 1 {
                     let ext_copy = {
                         let guard = queue.ext_rows.lock().expect("ext_rows mutex");
-                        guard[ext_idx].clone()
+                        guard.get(ext_idx).cloned().flatten()
                     };
                     if let Some(er) = ext_copy {
                         let p2 = 2 * queue.period;

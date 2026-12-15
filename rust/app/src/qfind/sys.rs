@@ -161,6 +161,41 @@ unsafe impl Send for AlignedMmap {}
 unsafe impl Sync for AlignedMmap {}
 
 impl AlignedMmap {
+    /// Allocate `byte_len` demand-zeroed bytes using standard 4 KiB pages (no `MADV_HUGEPAGE`).
+    /// Ideal for sparsely-touched per-worker caches (matching C's `calloc` without 2 MiB fault tax).
+    pub fn new_zeroed_4k(byte_len: usize) -> Option<Self> {
+        if byte_len == 0 {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            // SAFETY: Anonymous private RW mapping of `byte_len > 0` bytes; checked against `MAP_FAILED`.
+            let raw_ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    byte_len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if raw_ptr == libc::MAP_FAILED {
+                return None;
+            }
+            Some(Self {
+                raw_ptr,
+                raw_len: byte_len,
+                aligned_ptr: raw_ptr.cast::<u8>(),
+                len: byte_len,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Self::new_zeroed(byte_len)
+        }
+    }
+
     /// Allocate `byte_len` demand-zeroed bytes. Returns `None` if allocation fails or `byte_len == 0`.
     pub fn new_zeroed(byte_len: usize) -> Option<Self> {
         if byte_len == 0 {
@@ -306,6 +341,18 @@ impl<T: Copy + Default> AlignedBuf<T> {
         if byte_len >= HUGE_PAGE_SIZE
             && std::mem::align_of::<T>() <= 4096
             && let Some(map) = AlignedMmap::new_zeroed(byte_len)
+        {
+            debug_assert_eq!((map.as_mut_ptr() as usize) % std::mem::align_of::<T>(), 0);
+            return Self::Mmap { map, len };
+        }
+        Self::Vec(vec![T::default(); len])
+    }
+
+    pub fn new_zeroed_4k(len: usize) -> Self {
+        let byte_len = len.saturating_mul(std::mem::size_of::<T>());
+        if byte_len >= 65_536
+            && std::mem::align_of::<T>() <= 4096
+            && let Some(map) = AlignedMmap::new_zeroed_4k(byte_len)
         {
             debug_assert_eq!((map.as_mut_ptr() as usize) % std::mem::align_of::<T>(), 0);
             return Self::Mmap { map, len };

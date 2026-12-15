@@ -49,12 +49,30 @@ pub struct Queue {
     pub tail_depth: i64,
 
     pub ext_rows: Mutex<Vec<Option<Vec<Row>>>>,
+    pub ext_rows_cap: usize,
     pub ext_index: Vec<u32>,
     pub ext_q_head: u32,
     pub ext_q_tail: u32,
     pub prev_ext_q_head: u32,
 
     pub flip_row: Vec<Row>,
+}
+
+/// Allocates a zero-initialized `Vec<T>` via `alloc_zeroed` (`calloc`) so the OS provides
+/// demand-zeroed anonymous pages without eagerly faulting untouched memory at startup.
+fn try_alloc_zeroed_vec<T: Copy>(len: usize) -> Option<Vec<T>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<T>(len).ok()?;
+    // SAFETY: `len > 0` and `T` is `u16`/`u32` (non-ZST, valid when zero-initialized).
+    let ptr = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<T>();
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `ptr` was allocated with `layout` for `len` elements of `T` via the global
+    // allocator and zero-initialized, which is a valid bit pattern for `T`.
+    Some(unsafe { Vec::from_raw_parts(ptr, len, len) })
 }
 
 impl Queue {
@@ -73,35 +91,28 @@ impl Queue {
         let base_len = if flat_parents { 0 } else { q_size >> base_bits };
         let parents_len = if flat_parents { q_size } else { 0 };
 
-        let mut rows = Vec::new();
-        let mut base = Vec::new();
-        let mut parents = Vec::new();
-        if rows.try_reserve_exact(q_size).is_err()
-            || base.try_reserve_exact(base_len).is_err()
-            || parents.try_reserve_exact(parents_len).is_err()
-        {
+        let (Some(rows), Some(base), Some(parents)) = (
+            try_alloc_zeroed_vec::<u16>(q_size),
+            try_alloc_zeroed_vec::<Node>(base_len),
+            try_alloc_zeroed_vec::<Node>(parents_len),
+        ) else {
             println!("Unable to allocate BFS queue!");
             return Err(1);
-        }
-        rows.resize(q_size, 0);
-        base.resize(base_len, 0);
-        parents.resize(parents_len, 0);
+        };
 
         let (seen_hash, hash_mask) = if hash_bits == 0 {
             (None, 0)
         } else {
             let hash_size = 1usize << hash_bits;
-            let mut v = Vec::new();
-            if v.try_reserve_exact(hash_size).is_err() {
+            if let Some(v) = try_alloc_zeroed_vec::<Node>(hash_size) {
+                (Some(v), hash_size - 1)
+            } else {
                 println!("Unable to allocate hash table, duplicate elimination disabled");
                 (None, 0)
-            } else {
-                v.resize(hash_size, 0);
-                (Some(v), hash_size - 1)
             }
         };
 
-        let ext_rows_len = 1usize << (depth_limit + 1);
+        let ext_rows_cap = 1usize << (depth_limit + 1);
         let ext_index_len = q_size + 1;
         let row_bits = ((1u32 << width) - 1) as u16;
         let max_parent_offset = u32::from(u16::MAX >> width) - 1;
@@ -135,7 +146,8 @@ impl Queue {
             next_rephase: 0,
             head_depth: 0,
             tail_depth: 0,
-            ext_rows: Mutex::new(vec![None; ext_rows_len]),
+            ext_rows: Mutex::new(Vec::new()),
+            ext_rows_cap,
             ext_index: vec![0; ext_index_len],
             ext_q_head: 0,
             ext_q_tail: 0,
@@ -174,6 +186,7 @@ impl Queue {
             head_depth: self.head_depth,
             tail_depth: self.tail_depth,
             ext_rows: Mutex::new(ext_rows_cloned),
+            ext_rows_cap: self.ext_rows_cap,
             ext_index: self.ext_index.clone(),
             ext_q_head: self.ext_q_head,
             ext_q_tail: self.ext_q_tail,
@@ -839,7 +852,7 @@ impl Queue {
             if ej > 1 {
                 let mut y = x;
                 let mut mismatch = false;
-                if let Some(ref er) = ext_rows[ej] {
+                if let Some(Some(er)) = ext_rows.get(ej) {
                     let start_row = usize::from(er[1]) + 1;
                     for k in 0..(2 * self.period) {
                         if er[start_row - k] != self.row(y) {
@@ -853,7 +866,9 @@ impl Queue {
                     eprintln!(
                         "Warning: non-matching rows detected at node {x} in doCompactPart2()"
                     );
-                    ext_rows[ej] = None;
+                    if let Some(slot) = ext_rows.get_mut(ej) {
+                        *slot = None;
+                    }
                     self.ext_index[i] = 0;
                 }
             }
@@ -876,6 +891,7 @@ impl Queue {
     #[inline(never)]
     pub fn save_extension_atomic(
         ext_rows_lock: &Mutex<Vec<Option<Vec<Row>>>>,
+        ext_rows_cap: usize,
         ext_index_slot: &AtomicU32,
         start_row: usize,
         how_deep: usize,
@@ -898,10 +914,13 @@ impl Queue {
             while idx < rows.len() && rows[idx].is_some() {
                 idx += 1;
             }
-            if idx == rows.len() {
+            if idx >= ext_rows_cap {
                 eprintln!("Error: no available extension indices.");
                 let _ = aborting.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
                 return;
+            }
+            if idx >= rows.len() {
+                rows.resize_with(idx + 1, || None);
             }
             rows[idx] = Some(buf);
             idx as u32

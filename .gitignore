@@ -12,3 +12,4 @@ r_fs
 *.dSYM/
 # copy of the ConwayLife forum thread (other people's posts)
 context/
+prompt-draft.md

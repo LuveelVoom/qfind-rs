@@ -13,7 +13,6 @@ pub const HASHBITS: i32 = 15;
 pub const LOOKAHEAD_BUDGET: i64 = 256;
 pub const SPLIT_CACHE_BITS: i32 = 22;
 pub const SPLIT_AUTO_WIDTH: usize = 12;
-pub const SPLIT_AUTO_WIDTH_SLOW: usize = 11;
 
 pub const P_WIDTH: usize = 0;
 pub const P_PERIOD: usize = 1;
@@ -149,25 +148,23 @@ impl Config {
     }
 
     pub fn choose_table_mode(&mut self, width: usize) {
-        self.use_factored = self.table_mode == 2 || (self.table_mode == 0 && width >= 10);
+        // Auto-select factored tables at `W >= 10`, and also at `W = 8..=9` when multi-threaded
+        // (avoids `PairTableWriter` mutex contention and L3 thrashing across worker threads while
+        // keeping single-threaded `W = 8..=9` behavior identical to C).
+        self.use_factored = self.table_mode == 2
+            || (self.table_mode == 0
+                && (width >= 10 || (width >= 8 && self.params[P_NUMTHREADS] > 1)));
         if self.use_factored && width < 4 {
             if self.table_mode == 2 {
                 eprintln!("Warning: factored tables need width >= 4; using per-pair tables.");
             }
             self.use_factored = false;
         }
-        let slow_speed =
-            self.params[P_OFFSET] > 0 && self.params[P_PERIOD] > 6 * self.params[P_OFFSET];
-        let auto_split_width = if slow_speed {
-            SPLIT_AUTO_WIDTH_SLOW
-        } else {
-            SPLIT_AUTO_WIDTH
-        };
         self.use_split_lookahead = match self.lookahead_method {
             1 => 0,
             2 => 1,
             3 => 2,
-            _ => i32::from(width >= auto_split_width),
+            _ => i32::from(width >= SPLIT_AUTO_WIDTH),
         };
         if self.use_split_lookahead != 0 && width < 4 {
             self.use_split_lookahead = 0;
@@ -911,35 +908,39 @@ pub fn check_params(cfg: &mut Config) {
 }
 
 pub fn echo_params(cfg: &Config, period: usize, offset: usize, last_deep: i32, cur_depth: i64) {
-    println!();
-    println!("Rule: {}", cfg.rule);
-    print!("speed: ");
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+    let mut out = String::with_capacity(512);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Rule: {}", cfg.rule);
+    out.push_str("speed: ");
     if cfg.params[P_OFFSET] != 1 {
-        print!("{}", cfg.params[P_OFFSET]);
+        let _ = write!(out, "{}", cfg.params[P_OFFSET]);
     }
-    println!("c/{}", cfg.params[P_PERIOD]);
-    println!("Width: {}", cfg.params[P_WIDTH]);
+    let _ = writeln!(out, "c/{}", cfg.params[P_PERIOD]);
+    let _ = writeln!(out, "Width: {}", cfg.params[P_WIDTH]);
     match cfg.params[P_SYMMETRY] {
-        SYM_ASYM => println!("Symmetry: asymmetric"),
-        SYM_ODD => println!("Symmetry: odd"),
-        SYM_EVEN => println!("Symmetry: even"),
-        SYM_GUTTER => println!("Symmetry: gutter"),
+        SYM_ASYM => out.push_str("Symmetry: asymmetric\n"),
+        SYM_ODD => out.push_str("Symmetry: odd\n"),
+        SYM_EVEN => out.push_str("Symmetry: even\n"),
+        SYM_GUTTER => out.push_str("Symmetry: gutter\n"),
         _ => {}
     }
     if cfg.params[P_BOUNDARYSYM] != SYM_UNDEF {
-        print!("Wave search enabled\nBoundary symmetry: ");
+        out.push_str("Wave search enabled\nBoundary symmetry: ");
         match cfg.params[P_BOUNDARYSYM] {
-            SYM_ODD => println!("odd"),
-            SYM_EVEN => println!("even"),
-            SYM_GUTTER => println!("gutter"),
+            SYM_ODD => out.push_str("odd\n"),
+            SYM_EVEN => out.push_str("even\n"),
+            SYM_GUTTER => out.push_str("gutter\n"),
             _ => {}
         }
     }
     if cfg.params[P_FULLPERIOD] != 0 && gcd(period as i32, offset as i32) > 1 {
-        println!("Suppress subperiodic results");
+        out.push_str("Suppress subperiodic results\n");
     }
     if cfg.params[P_DUMPMODE] != D_DISABLED {
-        println!(
+        let _ = writeln!(
+            out,
             "Dump interval: {} second{}",
             cfg.params[P_DUMPINTERVAL],
             if cfg.params[P_DUMPINTERVAL] == 1 {
@@ -948,7 +949,8 @@ pub fn echo_params(cfg: &Config, period: usize, offset: usize, last_deep: i32, c
                 "s"
             }
         );
-        println!(
+        let _ = writeln!(
+            out,
             "Dump mode: {}",
             if cfg.params[P_DUMPMODE] == D_OVERWRITE {
                 "overwrite"
@@ -957,48 +959,51 @@ pub fn echo_params(cfg: &Config, period: usize, offset: usize, last_deep: i32, c
             }
         );
     } else {
-        println!("Dump disabled");
+        out.push_str("Dump disabled\n");
     }
-    println!("Queue size: 2^{}", cfg.params[P_QBITS]);
-    println!("Hash table size: 2^{}", cfg.params[P_HASHBITS]);
+    let _ = writeln!(out, "Queue size: 2^{}", cfg.params[P_QBITS]);
+    let _ = writeln!(out, "Hash table size: 2^{}", cfg.params[P_HASHBITS]);
     if cfg.params[P_EVERYDEPTH] != 0 {
         let amt = if cfg.params[P_FIRSTDEEP] != 0 {
             i64::from(cfg.params[P_FIRSTDEEP])
         } else {
             i64::from(last_deep) - cur_depth
         };
-        println!("Fixed deepening amount: {amt}");
+        let _ = writeln!(out, "Fixed deepening amount: {amt}");
     } else {
-        println!("Minimum deepening increment: {}", cfg.min_deep());
+        let _ = writeln!(out, "Minimum deepening increment: {}", cfg.min_deep());
     }
     if cfg.params[P_PRINTDEEP] == 0 {
-        println!("Output disabled while deepening");
+        out.push_str("Output disabled while deepening\n");
     }
     if cfg.params[P_CACHEMEM] != 0 {
-        println!(
+        let _ = writeln!(
+            out,
             "Cache memory per thread: {} megabytes",
             cfg.params[P_CACHEMEM]
         );
     } else {
-        println!("Lookahead caching disabled");
+        out.push_str("Lookahead caching disabled\n");
     }
     if cfg.params[P_MEMLIMIT] >= 0 {
-        println!("Memory limit: {} megabytes", cfg.params[P_MEMLIMIT]);
+        let _ = writeln!(out, "Memory limit: {} megabytes", cfg.params[P_MEMLIMIT]);
     }
-    println!("Number of threads: {}", cfg.params[P_NUMTHREADS]);
+    let _ = writeln!(out, "Number of threads: {}", cfg.params[P_NUMTHREADS]);
     if cfg.params[P_MINEXTENSION] != 0 {
-        println!(
+        let _ = writeln!(
+            out,
             "Save depth-first extensions of length at least {}",
             cfg.params[P_MINEXTENSION]
         );
     }
     if cfg.params[P_LONGEST] == 0 {
-        println!("Printing of longest partial result disabled");
+        out.push_str("Printing of longest partial result disabled\n");
     }
     if cfg.lookahead_depth != 3 {
-        println!("Lookahead depth: {}", cfg.lookahead_depth);
+        let _ = writeln!(out, "Lookahead depth: {}", cfg.lookahead_depth);
     }
-    println!(
+    let _ = writeln!(
+        out,
         "Lookup tables: {}",
         if cfg.use_factored {
             "factored (two global half-tables)"
@@ -1012,14 +1017,16 @@ pub fn echo_params(cfg: &Config, period: usize, offset: usize, last_deep: i32, c
             2 => "hybrid (cone, split when expensive)",
             _ => "cone (full rows)",
         };
-        println!("Lookahead method: {method}");
+        let _ = writeln!(out, "Lookahead method: {method}");
     }
     if cfg.lookahead_depth == 3 && cfg.use_split_lookahead != 0 {
-        println!(
+        let _ = writeln!(
+            out,
             "Split lookahead cache: {} MB, shared by all threads (--split-cache-bits {})",
             (288i64 << cfg.split_cache_bits) >> 20,
             cfg.split_cache_bits
         );
     }
-    println!();
+    out.push('\n');
+    let _ = std::io::stdout().lock().write_all(out.as_bytes());
 }

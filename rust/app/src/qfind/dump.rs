@@ -150,7 +150,7 @@ pub fn dump_state(cfg: &mut Config, queue: &Queue, last_deep: i32, tracker: &mut
             let idx = queue.ext_index[i];
             if idx != 0 {
                 if idx > 1 {
-                    if let Some(ref er) = ext_rows[idx as usize] {
+                    if let Some(Some(er)) = ext_rows.get(idx as usize) {
                         let count = usize::from(er[0]) + 3;
                         for &v in &er[..count] {
                             writeln!(fp, "{v}")?;
@@ -397,6 +397,9 @@ pub fn load_state(
             for slot in &mut er[1..len] {
                 let v = read_next_u64(&mut reader, &mut line, &path)?;
                 *slot = v as u16;
+            }
+            if (ext_index as usize) >= ext_rows.len() {
+                ext_rows.resize_with((ext_index as usize) + 1, || None);
             }
             ext_rows[ext_index as usize] = Some(er);
             queue.ext_index[queue.ext_q_tail as usize] = ext_index;

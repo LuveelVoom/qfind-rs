@@ -1,9 +1,9 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
-use super::params::{P_MEMLIMIT, P_REORDER};
+use super::params::{P_MEMLIMIT, P_NUMTHREADS, P_REORDER};
 use super::rule::{RuleEval, make_flip, sort_rows};
 use super::sys::{AlignedBuf, AlignedMmap, CachePadded, HUGE_PAGE_SIZE};
 
@@ -200,6 +200,60 @@ impl Drop for ZeroedAtomicPtrArray {
 }
 
 /// Dynamic view of bucket entries returned by non-const `PairTables` queries.
+/// Demand-zeroed array of `AtomicU64` (untouched pages stay uncommitted on Linux/macOS).
+struct ZeroedAtomicU64Array {
+    ptr: *mut AtomicU64,
+    len: usize,
+}
+
+// SAFETY: Every element is an `AtomicU64` accessed atomically; `ptr` is valid for `len`
+// elements (or dangling when `len == 0`) for the entire lifetime of `ZeroedAtomicU64Array`.
+unsafe impl Send for ZeroedAtomicU64Array {}
+// SAFETY: Concurrent readers/writers only access elements through `AtomicU64`.
+unsafe impl Sync for ZeroedAtomicU64Array {}
+
+impl ZeroedAtomicU64Array {
+    fn new(len: usize) -> Self {
+        if len == 0 {
+            return Self {
+                ptr: ptr::NonNull::<AtomicU64>::dangling().as_ptr(),
+                len: 0,
+            };
+        }
+        let layout = Layout::array::<AtomicU64>(len).expect("pairMasks layout overflow");
+        // SAFETY: `layout.size() > 0` because `len > 0`.
+        let raw = unsafe { alloc_zeroed(layout) };
+        if raw.is_null() {
+            println!("Unable to allocate lookup table memory");
+            std::process::exit(1);
+        }
+        Self {
+            ptr: raw.cast::<AtomicU64>(),
+            len,
+        }
+    }
+
+    #[inline(always)]
+    fn get_unchecked(&self, idx: usize) -> &AtomicU64 {
+        debug_assert!(idx < self.len);
+        // SAFETY: Caller guarantees `idx < self.len`.
+        unsafe { &*self.ptr.add(idx) }
+    }
+}
+
+impl Drop for ZeroedAtomicU64Array {
+    fn drop(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        let layout = Layout::array::<AtomicU64>(self.len).expect("pairMasks layout overflow");
+        // SAFETY: `self.ptr` was allocated by `alloc_zeroed(layout)` in `Self::new`.
+        unsafe {
+            dealloc(self.ptr.cast::<u8>(), layout);
+        }
+    }
+}
+
 #[derive(Copy, Clone)]
 pub enum PairEntries<'a> {
     U8(&'a [u8]),
@@ -248,8 +302,27 @@ pub struct PairTables {
     mem_limit_enabled: bool,
     mem_limit_bytes: i64,
     pair_table: ZeroedAtomicPtrArray,
+    /// Dense flat copy of each pair table's `mask_u64s` header (`W <= 8`: `32 KiB` at `W=6`,
+    /// `256 KiB` at `W=7`, `2 MiB` at `W=8`) so `table33` mask reads avoid chasing pointers into
+    /// the multi-megabyte `PairTables` arena.
+    pair_masks: ZeroedAtomicU64Array,
+    /// L1-resident 1-bit-per-pair completion bitmap (`8 KiB` at `W=8`) synchronizing `pair_masks`.
+    built_bits: ZeroedAtomicU64Array,
+    /// Lock-free bump-allocated 8 MiB arena for `W <= FLAT_MAX_WIDTH` (`W <= 7`), eliminating
+    /// hashing, dedupe probing, and mutex contention during lazy `build_table`.
+    _fast_chunk: Option<ArenaChunk>,
+    fast_base: *mut u8,
+    fast_cap: usize,
+    fast_off: CachePadded<AtomicUsize>,
     writer: CachePadded<Mutex<PairTableWriter>>,
 }
+
+// SAFETY: `fast_base` points into `fast_chunk` (or null when `fast_cap == 0`) and is only
+// written to disjoint bump-allocated ranges via `fast_off.fetch_add`.
+unsafe impl Send for PairTables {}
+// SAFETY: Concurrent readers/writers synchronize via `fast_off`, `pair_table`, `pair_masks`,
+// `built_bits`, and `writer` mutex.
+unsafe impl Sync for PairTables {}
 
 impl PairTables {
     pub fn new(
@@ -265,11 +338,52 @@ impl PairTables {
         let size_off = pair_size_off(width);
         let pair_len = 1usize << (width * 2);
         let pair_table = ZeroedAtomicPtrArray::new(pair_len);
-        let dedupe_cap = 1024usize;
-        let dedupe = vec![(0u32, 0u32); dedupe_cap];
-        let added = ((std::mem::size_of::<*mut u8>() << (width * 2))
-            + dedupe_cap * std::mem::size_of::<(u32, u32)>()) as i64;
+        let (pair_masks, built_bits) = if use_u8 {
+            (
+                ZeroedAtomicU64Array::new(pair_len * mask_u64s),
+                ZeroedAtomicU64Array::new((pair_len + 63) >> 6),
+            )
+        } else {
+            (ZeroedAtomicU64Array::new(0), ZeroedAtomicU64Array::new(0))
+        };
+        let (dedupe, dedupe_cap, dedupe_mem) = if flat_offsets {
+            (Vec::new(), 0usize, 0usize)
+        } else {
+            let cap = 1024usize;
+            (
+                vec![(0u32, 0u32); cap],
+                cap,
+                cap * std::mem::size_of::<(u32, u32)>(),
+            )
+        };
+        let added = ((std::mem::size_of::<*mut u8>() << (width * 2)) + dedupe_mem) as i64;
         memusage.fetch_add(added, Ordering::Relaxed);
+
+        let (fast_chunk, fast_base, fast_cap) = if flat_offsets {
+            let bytes = TABLE_CHUNK_MIN_BYTES;
+            let chunk = if let Some(map) = AlignedMmap::new_zeroed_4k(bytes) {
+                let p = map.as_mut_ptr();
+                let cap = map.len();
+                (Some(ArenaChunk::Mmap { _map: map }), p, cap)
+            } else {
+                let u64_len = bytes / 8;
+                let boxed = vec![0u64; u64_len].into_boxed_slice();
+                let ptr = Box::into_raw(boxed).cast::<u64>();
+                (
+                    Some(ArenaChunk::Heap { ptr, len: u64_len }),
+                    ptr.cast::<u8>(),
+                    u64_len * 8,
+                )
+            };
+            let total_mem = memusage.fetch_add(chunk.2 as i64, Ordering::Relaxed) + chunk.2 as i64;
+            if mem_limit_param >= 0 && total_mem > mem_limit_bytes {
+                println!("Aborting due to excessive memory usage");
+                std::process::exit(1);
+            }
+            chunk
+        } else {
+            (None, ptr::null_mut(), 0)
+        };
 
         Self {
             width,
@@ -282,6 +396,12 @@ impl PairTables {
             mem_limit_enabled: mem_limit_param >= 0,
             mem_limit_bytes,
             pair_table,
+            pair_masks,
+            built_bits,
+            _fast_chunk: fast_chunk,
+            fast_base,
+            fast_cap,
+            fast_off: CachePadded::new(AtomicUsize::new(0)),
             writer: CachePadded::new(Mutex::new(PairTableWriter {
                 chunks: Vec::new(),
                 chunk_ptr: ptr::null_mut(),
@@ -441,7 +561,7 @@ impl PairTables {
     ) -> *const u8 {
         debug_assert_eq!(self.width, W);
         let row12 = (row1 << W) + row2;
-        if W <= FLAT_MAX_WIDTH && self.prebuilt {
+        if W <= 5 && self.prebuilt {
             return self.pair_table.load_prebuilt_unchecked(row12);
         }
         let p = self.pair_table.get_unchecked(row12).load(Ordering::Acquire);
@@ -449,6 +569,73 @@ impl PairTables {
             return p.cast_const();
         }
         self.build_table(row1, row2, rule_eval, row_order, scratch, memusage)
+    }
+
+    /// Zero-pointer-chase `table33` mask read for `W <= 8` (`pair_masks` + `built_bits`).
+    #[inline(always)]
+    pub fn table_mask_for_w<const W: usize>(
+        &self,
+        row1: usize,
+        row2: usize,
+        rule_eval: &RuleEval,
+        row_order: &[u16],
+        scratch: &mut BuildScratch,
+        memusage: &AtomicI64,
+    ) -> [u64; 4] {
+        debug_assert_eq!(self.width, W);
+        debug_assert!(W <= U8_MAX_WIDTH);
+        let row12 = (row1 << W) + row2;
+        if !(W <= 5 && self.prebuilt) {
+            let bit = 1u64 << (row12 & 63);
+            if (self
+                .built_bits
+                .get_unchecked(row12 >> 6)
+                .load(Ordering::Acquire)
+                & bit)
+                == 0
+            {
+                let _ = self.build_table(row1, row2, rule_eval, row_order, scratch, memusage);
+            }
+        }
+        let mask_u64s = pair_mask_u64s(W);
+        let base = row12 * mask_u64s;
+        let mut out = [0u64; 4];
+        for (k, slot) in out.iter_mut().enumerate().take(mask_u64s) {
+            *slot = self
+                .pair_masks
+                .get_unchecked(base + k)
+                .load(Ordering::Relaxed);
+        }
+        out
+    }
+
+    /// Fast `pair_masks` read when the caller already proved `(row1, row2)` is built on this thread.
+    #[inline(always)]
+    pub fn table_mask_built_w<const W: usize>(&self, row1: usize, row2: usize) -> [u64; 4] {
+        debug_assert_eq!(self.width, W);
+        debug_assert!(W <= U8_MAX_WIDTH);
+        let row12 = (row1 << W) + row2;
+        let mask_u64s = pair_mask_u64s(W);
+        let base = row12 * mask_u64s;
+        let mut out = [0u64; 4];
+        for (k, slot) in out.iter_mut().enumerate().take(mask_u64s) {
+            *slot = self
+                .pair_masks
+                .get_unchecked(base + k)
+                .load(Ordering::Relaxed);
+        }
+        out
+    }
+
+    /// Fast pointer load when the caller already proved `built_bits` is set via `table_mask_for_w`.
+    #[inline(always)]
+    pub fn table_ptr_built_w<const W: usize>(&self, row1: usize, row2: usize) -> *const u8 {
+        debug_assert_eq!(self.width, W);
+        let row12 = (row1 << W) + row2;
+        self.pair_table
+            .get_unchecked(row12)
+            .load(Ordering::Relaxed)
+            .cast_const()
     }
 
     #[inline(always)]
@@ -504,6 +691,35 @@ impl PairTables {
         }
     }
 
+    /// Fast-path `W = 8` bucket decode when the caller already loaded `chunk = table_mask_u64(ptr, word_idx)`
+    /// and proved `((chunk >> (r & 63)) & 1) != 0` (e.g. via `mask11 & chunk` bit-scan).
+    #[inline(always)]
+    pub fn bucket_entries_u8_nonempty_w8<'a>(
+        &self,
+        ptr: *const u8,
+        r: usize,
+        word_idx: usize,
+        chunk: u64,
+    ) -> &'a [u8] {
+        debug_assert_eq!(self.width, 8);
+        debug_assert!(r < 256);
+        let bit = r & 63;
+        debug_assert!(((chunk >> bit) & 1) != 0);
+        let mask_bytes = pair_mask_bytes(8);
+        let size_off = pair_size_off(8);
+        // SAFETY: Non-empty bucket guaranteed by caller's mask check; `data_base: u16` at `size_off + 2`.
+        unsafe {
+            let pre = usize::from(*ptr.add(mask_bytes + word_idx));
+            let idx = pre + (chunk & ((1u64 << bit) - 1)).count_ones() as usize;
+            let data_base = usize::from(ptr.add(size_off + 2).cast::<u16>().read());
+            let off_base = size_off + 4;
+            let start = usize::from(*ptr.add(off_base + idx));
+            let end_raw = usize::from(*ptr.add(off_base + idx + 1));
+            let len = (end_raw.wrapping_sub(start).wrapping_sub(1) & 255) + 1;
+            std::slice::from_raw_parts(ptr.add(data_base + start), len)
+        }
+    }
+
     #[inline(always)]
     pub fn bucket_entries_u16_w<'a, const W: usize>(&self, ptr: *const u8, r: usize) -> &'a [u16] {
         debug_assert_eq!(self.width, W);
@@ -540,7 +756,12 @@ impl PairTables {
             let need = (4usize << self.width) + self.size_off + 64;
             let chunk_bytes = need.max(TABLE_CHUNK_MIN_BYTES);
             let bytes = (chunk_bytes + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1);
-            if let Some(map) = AlignedMmap::new_zeroed(bytes) {
+            let mapped = if self.width <= FLAT_MAX_WIDTH && writer.chunks.is_empty() {
+                AlignedMmap::new_zeroed_4k(bytes)
+            } else {
+                AlignedMmap::new_zeroed(bytes)
+            };
+            if let Some(map) = mapped {
                 writer.chunk_ptr = map.as_mut_ptr();
                 writer.chunk_left = bytes;
                 writer.chunks.push(ArenaChunk::Mmap { _map: map });
@@ -622,26 +843,16 @@ impl PairTables {
             let hibitcount = ((w + 1) >> 1) + 1;
             let hishift = lowbitcount - 2;
             let lowcount = 1usize << lowbitcount;
+            let hicount = n >> hishift;
             let (low_tab, hi_tab) = scratch.partial_row4.split_at_mut(lowcount);
-            for (row3, slot) in low_tab.iter_mut().enumerate().take(lowcount) {
-                *slot = rule_eval.evolve_row_low(
-                    row1 as i32,
-                    row2 as i32,
-                    row3 as i32,
-                    lowbitcount - 1,
-                );
-            }
-            let step = 1usize << hishift;
-            let mut row3 = 0usize;
-            while row3 < n {
-                hi_tab[row3 >> hishift] = rule_eval.evolve_row_high(
-                    row1 as i32,
-                    row2 as i32,
-                    row3 as i32,
-                    hibitcount - 1,
-                );
-                row3 += step;
-            }
+            rule_eval.evolve_row_low_batch(row1 as i32, row2 as i32, lowbitcount - 1, low_tab);
+            rule_eval.evolve_row_high_batch(
+                row1 as i32,
+                row2 as i32,
+                hishift,
+                hibitcount - 1,
+                &mut hi_tab[..hicount],
+            );
             let lm = lowcount - 1;
             let row3_list = scratch.row3_list.as_mut_ptr();
             let row4_list = scratch.row4_list.as_mut_ptr();
@@ -679,6 +890,62 @@ impl PairTables {
             let off_base = size_off + 2;
             let data_base = off_base + n + 1;
             table_bytes = data_base + num_entries;
+            if self.fast_cap > 0 {
+                let aligned_len = (table_bytes + 7) & !7;
+                let off = self.fast_off.fetch_add(aligned_len, Ordering::Relaxed);
+                if off + aligned_len <= self.fast_cap {
+                    // SAFETY: `off..off + table_bytes` is a uniquely claimed, 8-byte-aligned range
+                    // inside `self.fast_chunk`.
+                    let dst = unsafe { self.fast_base.add(off) };
+                    // SAFETY: `dst` has `table_bytes` writable bytes inside `self.fast_chunk`.
+                    let out = unsafe { std::slice::from_raw_parts_mut(dst, table_bytes) };
+                    let row12 = (row1 << w) + row2;
+                    let mask_base = row12 * mask_u64s;
+                    let mut rel_pos = 0usize;
+                    for j in 0..mask_u64s {
+                        let mut m = 0u64;
+                        let lim = (n - (j << 6)).min(64);
+                        let base_r = j << 6;
+                        for bit in 0..lim {
+                            let r = base_r + bit;
+                            let c = scratch.bucket_count[r];
+                            out[off_base + r] = rel_pos as u8;
+                            if c != 0 {
+                                m |= 1u64 << bit;
+                                scratch.bucket_count[r] = (data_base + rel_pos) as i32;
+                                rel_pos += c as usize;
+                            }
+                        }
+                        out[j * 8..(j + 1) * 8].copy_from_slice(&m.to_ne_bytes());
+                        self.pair_masks
+                            .get_unchecked(mask_base + j)
+                            .store(m, Ordering::Relaxed);
+                    }
+                    out[off_base + n] = rel_pos as u8;
+                    out[size_off..size_off + 2]
+                        .copy_from_slice(&(table_bytes as u16).to_ne_bytes());
+                    for i in 0..num_entries {
+                        let r4 = scratch.row4_list[i] as usize;
+                        let pos = scratch.bucket_count[r4] as usize;
+                        scratch.bucket_count[r4] = (pos + 1) as i32;
+                        out[pos] = scratch.row3_list[i] as u8;
+                    }
+                    let pt = self.pair_table.as_slice();
+                    let published = match pt[row12].compare_exchange(
+                        ptr::null_mut(),
+                        dst,
+                        Ordering::Release,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => dst,
+                        Err(prev) => prev,
+                    };
+                    self.built_bits
+                        .get_unchecked(row12 >> 6)
+                        .fetch_or(1u64 << (row12 & 63), Ordering::Release);
+                    return published.cast_const();
+                }
+            }
             let mut rel_pos = 0usize;
             for j in 0..mask_u64s {
                 let mut m = 0u64;
@@ -792,14 +1059,54 @@ impl PairTables {
         }
 
         let built = &tbl[..table_bytes];
+        let row12 = (row1 << w) + row2;
+        if self.flat_offsets && self.fast_cap > 0 {
+            let aligned_len = (table_bytes + 7) & !7;
+            let off = self.fast_off.fetch_add(aligned_len, Ordering::Relaxed);
+            if off + aligned_len <= self.fast_cap {
+                // SAFETY: `off..off + table_bytes` is a uniquely claimed, 8-byte-aligned range
+                // inside `self.fast_chunk`.
+                let dst = unsafe { self.fast_base.add(off) };
+                // SAFETY: `dst` has `table_bytes` writable bytes disjoint from `built`.
+                unsafe {
+                    ptr::copy_nonoverlapping(built.as_ptr(), dst, table_bytes);
+                }
+                let base = row12 * mask_u64s;
+                for k in 0..mask_u64s {
+                    let mut bytes = [0u8; 8];
+                    bytes.copy_from_slice(&built[k * 8..(k + 1) * 8]);
+                    self.pair_masks
+                        .get_unchecked(base + k)
+                        .store(u64::from_ne_bytes(bytes), Ordering::Relaxed);
+                }
+                let pt = self.pair_table.as_slice();
+                let published = match pt[row12].compare_exchange(
+                    ptr::null_mut(),
+                    dst,
+                    Ordering::Release,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => dst,
+                    Err(prev) => prev,
+                };
+                self.built_bits
+                    .get_unchecked(row12 >> 6)
+                    .fetch_or(1u64 << (row12 & 63), Ordering::Release);
+                return published.cast_const();
+            }
+        }
+
         let hash32 = qfind_pure_rs::port::qfind_hash_table_bytes(built);
 
         let mut writer = self.writer.lock().expect("pairTable mutex poisoned");
         let pt = self.pair_table.as_slice();
-        let row12 = (row1 << w) + row2;
         let existing = pt[row12].load(Ordering::Relaxed);
         if !existing.is_null() {
             return existing.cast_const();
+        }
+        if writer.dedupe_cap == 0 {
+            writer.dedupe_cap = 1024;
+            writer.dedupe = vec![(0u32, 0u32); 1024];
         }
         let mut h = (hash32 as usize) & (writer.dedupe_cap - 1);
         let result: *mut u8;
@@ -831,7 +1138,22 @@ impl PairTables {
             }
             h = (h + 1) & (writer.dedupe_cap - 1);
         }
-        pt[row12].store(result, Ordering::Release);
+        if self.use_u8 {
+            let base = row12 * mask_u64s;
+            for k in 0..mask_u64s {
+                let mut bytes = [0u8; 8];
+                bytes.copy_from_slice(&built[k * 8..(k + 1) * 8]);
+                self.pair_masks
+                    .get_unchecked(base + k)
+                    .store(u64::from_ne_bytes(bytes), Ordering::Relaxed);
+            }
+            pt[row12].store(result, Ordering::Release);
+            self.built_bits
+                .get_unchecked(row12 >> 6)
+                .fetch_or(1u64 << (row12 & 63), Ordering::Release);
+        } else {
+            pt[row12].store(result, Ordering::Release);
+        }
         result.cast_const()
     }
 }
@@ -871,10 +1193,19 @@ pub struct FactoredTables {
     pub high_half_offsets: AlignedBuf<u8>,
     pub low_half_masks: AlignedBuf<u8>,
     pub high_half_masks: AlignedBuf<u8>,
+    pub low_half_ov_masks: AlignedBuf<[u64; 4]>,
+    pub high_half_ov_masks: AlignedBuf<[u64; 4]>,
+    pub low_half_r22_bits: AlignedBuf<u32>,
+    pub high_half_r22_bits: AlignedBuf<u32>,
 }
 
 impl FactoredTables {
-    pub fn build(width: usize, rule_eval: &RuleEval, memusage: &AtomicI64) -> Self {
+    pub fn build(
+        width: usize,
+        num_threads: usize,
+        rule_eval: &RuleEval,
+        memusage: &AtomicI64,
+    ) -> Self {
         let low_half_bits = (width >> 1) + 1;
         let low_result_bits = low_half_bits - 1;
         let high_half_shift = low_half_bits - 2;
@@ -883,23 +1214,32 @@ impl FactoredTables {
         let low_offsets_per_pair = (4usize << low_result_bits) + 1;
         let high_offsets_per_pair = (4usize << high_result_bits) + 1;
 
-        let (low_half_rows, low_half_offsets, low_half_masks) = Self::build_half_table(
-            false,
-            low_half_bits,
-            low_result_bits,
-            low_result_bits,
-            high_half_shift,
-            high_result_bits,
-            rule_eval,
-            memusage,
-        );
-        let (high_half_rows, high_half_offsets, high_half_masks) = Self::build_half_table(
+        let (low_half_rows, low_half_offsets, low_half_masks, low_half_ov_masks, low_half_r22_bits) =
+            Self::build_half_table(
+                false,
+                low_half_bits,
+                low_result_bits,
+                low_result_bits,
+                high_half_shift,
+                high_result_bits,
+                num_threads,
+                rule_eval,
+                memusage,
+            );
+        let (
+            high_half_rows,
+            high_half_offsets,
+            high_half_masks,
+            high_half_ov_masks,
+            high_half_r22_bits,
+        ) = Self::build_half_table(
             true,
             high_half_bits,
             high_result_bits,
             low_result_bits,
             high_half_shift,
             high_result_bits,
+            num_threads,
             rule_eval,
             memusage,
         );
@@ -918,10 +1258,14 @@ impl FactoredTables {
             high_half_offsets,
             low_half_masks,
             high_half_masks,
+            low_half_ov_masks,
+            high_half_ov_masks,
+            low_half_r22_bits,
+            high_half_r22_bits,
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn build_half_table(
         is_high: bool,
         half_bits: usize,
@@ -929,14 +1273,32 @@ impl FactoredTables {
         low_result_bits: usize,
         high_half_shift: usize,
         high_result_bits: usize,
+        num_threads: usize,
         rule_eval: &RuleEval,
         memusage: &AtomicI64,
-    ) -> (AlignedBuf<u8>, AlignedBuf<u8>, AlignedBuf<u8>) {
+    ) -> (
+        AlignedBuf<u8>,
+        AlignedBuf<u8>,
+        AlignedBuf<u8>,
+        AlignedBuf<[u64; 4]>,
+        AlignedBuf<u32>,
+    ) {
         let num_pairs = 1usize << (2 * half_bits);
         let offsets_per_pair = (4usize << result_bits) + 1;
         let mut rows_out = AlignedBuf::new_zeroed(num_pairs << half_bits);
         let mut offsets_out = AlignedBuf::new_zeroed(num_pairs * offsets_per_pair);
         let mut masks_out = AlignedBuf::new_zeroed(num_pairs << result_bits);
+        let build_ov_masks = result_bits <= 6;
+        let mut ov_masks_out =
+            AlignedBuf::<[u64; 4]>::new_zeroed(if build_ov_masks { num_pairs } else { 0 });
+        let build_r22_bits = result_bits <= 5;
+        let r22_buckets_per_pair = 4usize << result_bits;
+        let mut r22_bits_out = AlignedBuf::<u32>::new_zeroed(if build_r22_bits {
+            num_pairs * r22_buckets_per_pair
+        } else {
+            0
+        });
+        let low_res_mask = (1usize << low_result_bits) - 1;
 
         let added = ((num_pairs << half_bits)
             + num_pairs * offsets_per_pair
@@ -945,67 +1307,138 @@ impl FactoredTables {
 
         let half_count = 1usize << half_bits;
         let half_mask = half_count - 1;
-        let mut result = vec![0i32; half_count];
-        let mut group_count = vec![0usize; 4usize << result_bits];
 
-        for pair in 0..num_pairs {
-            let r1 = (pair >> half_bits) as i32;
-            let r2 = (pair & half_mask) as i32;
-            group_count.fill(0);
-            for (r3, res_slot) in result.iter_mut().enumerate().take(half_count) {
-                let r4 = if !is_high {
-                    rule_eval.evolve_row_low(r1, r2, r3 as i32, low_result_bits)
-                } else {
-                    let v = rule_eval.evolve_row_high(
-                        r1 << high_half_shift,
-                        r2 << high_half_shift,
-                        (r3 as i32) << high_half_shift,
-                        high_result_bits,
-                    );
-                    if v >= 0 { v >> low_result_bits } else { v }
-                };
-                *res_slot = r4;
-                if r4 >= 0 {
+        let fill_chunk = |pair_start: usize,
+                          rows_chunk: &mut [u8],
+                          offs_chunk: &mut [u8],
+                          masks_chunk: &mut [u8],
+                          ov_chunk: &mut [[u64; 4]],
+                          r22_chunk: &mut [u32]| {
+            let chunk_pairs = rows_chunk.len() >> half_bits;
+            let mut result = vec![0i32; half_count];
+            let mut group_count = vec![0usize; 4usize << result_bits];
+
+            for local_pair in 0..chunk_pairs {
+                let pair = pair_start + local_pair;
+                let r1 = (pair >> half_bits) as i32;
+                let r2 = (pair & half_mask) as i32;
+                group_count.fill(0);
+                for (r3, res_slot) in result.iter_mut().enumerate().take(half_count) {
+                    let r4 = if !is_high {
+                        rule_eval.evolve_row_low(r1, r2, r3 as i32, low_result_bits)
+                    } else {
+                        let v = rule_eval.evolve_row_high(
+                            r1 << high_half_shift,
+                            r2 << high_half_shift,
+                            (r3 as i32) << high_half_shift,
+                            high_result_bits,
+                        );
+                        if v >= 0 { v >> low_result_bits } else { v }
+                    };
+                    *res_slot = r4;
+                    if r4 >= 0 {
+                        let ov = if is_high {
+                            r3 & 3
+                        } else {
+                            r3 >> high_half_shift
+                        };
+                        group_count[((r4 as usize) << 2) | ov] += 1;
+                    }
+                }
+
+                let pair_offs = &mut offs_chunk
+                    [local_pair * offsets_per_pair..(local_pair + 1) * offsets_per_pair];
+                let mut pos = 0usize;
+                for k in 0..(4usize << result_bits) {
+                    pair_offs[k] = pos as u8;
+                    let start = pos;
+                    pos += group_count[k];
+                    group_count[k] = start;
+                }
+                pair_offs[4usize << result_bits] = pos as u8;
+
+                let pair_rows =
+                    &mut rows_chunk[local_pair << half_bits..(local_pair + 1) << half_bits];
+                let pair_masks =
+                    &mut masks_chunk[local_pair << result_bits..(local_pair + 1) << result_bits];
+                let r22_base = local_pair * r22_buckets_per_pair;
+                let mut ov_acc = [0u64; 4];
+                for (r3, &r4) in result.iter().enumerate().take(half_count) {
+                    if r4 < 0 {
+                        continue;
+                    }
+                    let r4u = r4 as usize;
                     let ov = if is_high {
                         r3 & 3
                     } else {
                         r3 >> high_half_shift
                     };
-                    group_count[((r4 as usize) << 2) | ov] += 1;
+                    let gi = (r4u << 2) | ov;
+                    let wp = group_count[gi];
+                    group_count[gi] += 1;
+                    pair_rows[wp] = r3 as u8;
+                    pair_masks[r4u] |= 1u8 << ov;
+                    if build_ov_masks {
+                        ov_acc[ov] |= 1u64 << r4u;
+                    }
+                    if build_r22_bits {
+                        let r3_res = if is_high { r3 >> 1 } else { r3 & low_res_mask };
+                        r22_chunk[r22_base + gi] |= 1u32 << r3_res;
+                    }
+                }
+                if build_ov_masks {
+                    ov_chunk[local_pair] = ov_acc;
                 }
             }
+        };
 
-            let pair_offs =
-                &mut offsets_out[pair * offsets_per_pair..(pair + 1) * offsets_per_pair];
-            let mut pos = 0usize;
-            for k in 0..(4usize << result_bits) {
-                pair_offs[k] = pos as u8;
-                let start = pos;
-                pos += group_count[k];
-                group_count[k] = start;
-            }
-            pair_offs[4usize << result_bits] = pos as u8;
-
-            let pair_rows = &mut rows_out[pair << half_bits..(pair + 1) << half_bits];
-            let pair_masks = &mut masks_out[pair << result_bits..(pair + 1) << result_bits];
-            for (r3, &r4) in result.iter().enumerate().take(half_count) {
-                if r4 < 0 {
-                    continue;
+        let workers = num_threads.max(1);
+        if workers > 1 && num_pairs >= 1024 {
+            let pairs_per_chunk = num_pairs.div_ceil(workers);
+            let rows_s: &mut [u8] = &mut rows_out;
+            let offs_s: &mut [u8] = &mut offsets_out;
+            let masks_s: &mut [u8] = &mut masks_out;
+            let ov_s: &mut [[u64; 4]] = &mut ov_masks_out;
+            let r22_s: &mut [u32] = &mut r22_bits_out;
+            std::thread::scope(|s| {
+                let mut rows_it = rows_s.chunks_mut(pairs_per_chunk << half_bits);
+                let mut offs_it = offs_s.chunks_mut(pairs_per_chunk * offsets_per_pair);
+                let mut masks_it = masks_s.chunks_mut(pairs_per_chunk << result_bits);
+                let mut ov_rem = ov_s;
+                let mut r22_rem = r22_s;
+                let mut pair_start = 0usize;
+                while let (Some(rc), Some(oc), Some(mc)) =
+                    (rows_it.next(), offs_it.next(), masks_it.next())
+                {
+                    let cp = rc.len() >> half_bits;
+                    let (ovc, ov_rest) = if build_ov_masks {
+                        ov_rem.split_at_mut(cp)
+                    } else {
+                        (&mut [][..], ov_rem)
+                    };
+                    ov_rem = ov_rest;
+                    let (r22c, r22_rest) = if build_r22_bits {
+                        r22_rem.split_at_mut(cp * r22_buckets_per_pair)
+                    } else {
+                        (&mut [][..], r22_rem)
+                    };
+                    r22_rem = r22_rest;
+                    let ps = pair_start;
+                    pair_start += cp;
+                    s.spawn(move || fill_chunk(ps, rc, oc, mc, ovc, r22c));
                 }
-                let r4u = r4 as usize;
-                let ov = if is_high {
-                    r3 & 3
-                } else {
-                    r3 >> high_half_shift
-                };
-                let gi = (r4u << 2) | ov;
-                let wp = group_count[gi];
-                group_count[gi] += 1;
-                pair_rows[wp] = r3 as u8;
-                pair_masks[r4u] |= 1u8 << ov;
-            }
+            });
+        } else {
+            fill_chunk(
+                0,
+                &mut rows_out,
+                &mut offsets_out,
+                &mut masks_out,
+                &mut ov_masks_out,
+                &mut r22_bits_out,
+            );
         }
-        (rows_out, offsets_out, masks_out)
+        (rows_out, offsets_out, masks_out, ov_masks_out, r22_bits_out)
     }
 
     #[inline(always)]
@@ -1090,10 +1523,11 @@ impl FactoredTables {
 }
 
 /// Precomputed `(table23, row12, row13)` descriptor hoisted out of the `row11` loop in factored
-/// cone lookahead (O5, O13), with pre-unioned `M_l[u]` masks and lazy `M_h[u]` masks.
+/// cone lookahead (O5, O13, O20), with lazy transposed `ml_bits`/`mh_bits` (`[u64; 4]` per `u`).
 #[derive(Clone, Copy)]
 pub struct FactoredInner23 {
     m23: u8,
+    ml_ready: u8,
     mh_ready: u8,
     p23l_base: usize,
     p23h_base: usize,
@@ -1101,10 +1535,28 @@ pub struct FactoredInner23 {
     h13_shift: usize,
     o23l: [u8; 5],
     o23h: [u8; 5],
-    ml_ptr: [*const u8; 4],
-    mh_ptr: [*const u8; 4],
-    ml_buf: [[u8; 64]; 4],
-    mh_buf: [[u8; 64]; 4],
+    ml_bits: [std::mem::MaybeUninit<[u64; 4]>; 4],
+    mh_bits: [std::mem::MaybeUninit<[u64; 4]>; 4],
+}
+
+impl FactoredInner23 {
+    /// Allocate an empty descriptor on the stack without zeroing the 256 B `ml_bits`/`mh_bits` arrays.
+    #[inline(always)]
+    pub fn new_empty() -> Self {
+        Self {
+            m23: 0,
+            ml_ready: 0,
+            mh_ready: 0,
+            p23l_base: 0,
+            p23h_base: 0,
+            l13_shift: 0,
+            h13_shift: 0,
+            o23l: [0; 5],
+            o23h: [0; 5],
+            ml_bits: [std::mem::MaybeUninit::uninit(); 4],
+            mh_bits: [std::mem::MaybeUninit::uninit(); 4],
+        }
+    }
 }
 
 impl FactoredTables {
@@ -1159,6 +1611,7 @@ impl FactoredTables {
             ];
             Some(FactoredInner23 {
                 m23,
+                ml_ready: 0,
                 mh_ready: 0,
                 p23l_base: p23l << lb,
                 p23h_base: p23h << hb,
@@ -1166,10 +1619,8 @@ impl FactoredTables {
                 h13_shift: (row13 >> hs) << hb,
                 o23l,
                 o23h,
-                ml_ptr: [ptr::null(); 4],
-                mh_ptr: [ptr::null(); 4],
-                ml_buf: [[0; 64]; 4],
-                mh_buf: [[0; 64]; 4],
+                ml_bits: [std::mem::MaybeUninit::uninit(); 4],
+                mh_bits: [std::mem::MaybeUninit::uninit(); 4],
             })
         }
     }
@@ -1359,12 +1810,13 @@ impl FactoredTables {
     }
 
     #[inline(always)]
-    pub fn prepare_inner_23_w<const W: usize>(
+    pub fn prepare_inner_23_into_w<const W: usize>(
         &self,
         ref23: u32,
         row12: usize,
         row13: usize,
-    ) -> Option<FactoredInner23> {
+        out: &mut FactoredInner23,
+    ) -> bool {
         let lb = fac_low_half_bits(W);
         let hb = fac_high_half_bits(W);
         let hs = fac_high_half_shift(W);
@@ -1389,80 +1841,32 @@ impl FactoredTables {
         unsafe {
             let m23 = *low_masks.add((p23l << lr) | r12l) & *high_masks.add((p23h << hr) | r12h);
             if m23 == 0 {
-                return None;
+                return false;
             }
             let o23l_ptr = low_offs.add(p23l * low_opp + (r12l << 2));
             let o23h_ptr = high_offs.add(p23h * high_opp + (r12h << 2));
-            let o23l = [
+            out.m23 = m23;
+            out.ml_ready = 0;
+            out.mh_ready = 0;
+            out.p23l_base = p23l << lb;
+            out.p23h_base = p23h << hb;
+            out.l13_shift = (row13 & ((1usize << lb) - 1)) << lb;
+            out.h13_shift = (row13 >> hs) << hb;
+            out.o23l = [
                 *o23l_ptr,
                 *o23l_ptr.add(1),
                 *o23l_ptr.add(2),
                 *o23l_ptr.add(3),
                 *o23l_ptr.add(4),
             ];
-            let o23h = [
+            out.o23h = [
                 *o23h_ptr,
                 *o23h_ptr.add(1),
                 *o23h_ptr.add(2),
                 *o23h_ptr.add(3),
                 *o23h_ptr.add(4),
             ];
-            let p23l_base = p23l << lb;
-            let p23h_base = p23h << hb;
-            let l13_shift = (row13 & ((1usize << lb) - 1)) << lb;
-            let h13_shift = (row13 >> hs) << hb;
-
-            let mut desc = FactoredInner23 {
-                m23,
-                mh_ready: 0,
-                p23l_base,
-                p23h_base,
-                l13_shift,
-                h13_shift,
-                o23l,
-                o23h,
-                ml_ptr: [ptr::null(); 4],
-                mh_ptr: [ptr::null(); 4],
-                ml_buf: [[0; 64]; 4],
-                mh_buf: [[0; 64]; 4],
-            };
-
-            // Pre-union `M_l[u]` once per `(table23, row12, row13)` when `1 << lr <= 64` (`W <= 12`).
-            let lr_len = 1usize << lr;
-            if lr_len <= 64 {
-                let low_rows = self.low_half_rows.as_ptr();
-                let e23l = low_rows.add(p23l_base);
-                let mut mu = m23;
-                while mu != 0 {
-                    let u = mu.trailing_zeros() as usize;
-                    mu &= mu - 1;
-                    let s23l_u8 = *o23l.get_unchecked(u);
-                    let t23l_u8 = *o23l.get_unchecked(u + 1);
-                    let s23l = usize::from(s23l_u8);
-                    let len_l = fac_wrap_len(s23l_u8, t23l_u8);
-                    if len_l == 1 {
-                        let r23 = usize::from(*e23l.add(s23l));
-                        desc.ml_ptr[u] = low_masks.add((l13_shift | r23) << lr);
-                    } else {
-                        let dst = desc.ml_buf[u].as_mut_ptr();
-                        let words = lr_len / 8;
-                        // First entry copies directly; subsequent entries OR word-wise.
-                        let r23_0 = usize::from(*e23l.add(s23l));
-                        let src0 = low_masks.add((l13_shift | r23_0) << lr);
-                        ptr::copy_nonoverlapping(src0, dst, lr_len);
-                        for i23 in (s23l + 1)..(s23l + len_l) {
-                            let r23 = usize::from(*e23l.add(i23));
-                            let src = low_masks.add((l13_shift | r23) << lr);
-                            for w in 0..words {
-                                let d = dst.cast::<u64>().add(w);
-                                let s = src.cast::<u64>().add(w).read_unaligned();
-                                d.write_unaligned(d.read_unaligned() | s);
-                            }
-                        }
-                    }
-                }
-            }
-            Some(desc)
+            true
         }
     }
 
@@ -1482,15 +1886,12 @@ impl FactoredTables {
         let low_opp = fac_low_offsets_per_pair(W);
         let high_opp = fac_high_offsets_per_pair(W);
         let rm = (1usize << lr) - 1;
-        let lr_len = 1usize << lr;
-        let hr_len = 1usize << hr;
 
         let p22l = (ref22 & 0xFFFF) as usize;
         let p22h = (ref22 >> 16) as usize;
         let r11l = row11 & rm;
         let r11h = row11 >> lr;
 
-        let high_masks = self.high_half_masks.as_ptr();
         let low_offs = self.low_half_offsets.as_ptr();
         let high_offs = self.high_half_offsets.as_ptr();
         let low_rows = self.low_half_rows.as_ptr();
@@ -1504,76 +1905,99 @@ impl FactoredTables {
             let e22l = low_rows.add(p22l << lb);
             let e22h = high_rows.add(p22h << hb);
 
-            if lr_len <= 64 && hr_len <= 64 {
+            if lr <= 6 && hr <= 6 {
+                let low_ov = self.low_half_ov_masks.as_ptr();
+                let high_ov = self.high_half_ov_masks.as_ptr();
+                let mut r22_l_bits = [0u64; 4];
+                let mut mv0 = m22;
+                while mv0 != 0 {
+                    let v = mv0.trailing_zeros() as usize;
+                    mv0 &= mv0 - 1;
+                    let s22l_u8 = *o22l.add(v);
+                    let t22l_u8 = *o22l.add(v + 1);
+                    let s22l = usize::from(s22l_u8);
+                    let t22l = s22l + fac_wrap_len(s22l_u8, t22l_u8);
+                    let mut b_l = 0u64;
+                    for i22 in s22l..t22l {
+                        b_l |= 1u64 << (usize::from(*e22l.add(i22)) & rm);
+                    }
+                    *r22_l_bits.get_unchecked_mut(v) = b_l;
+                }
+                let mut r22_h_bits = [0u64; 4];
+                let mut r22_h_ready = 0u8;
+
                 let mut mu = desc.m23;
                 while mu != 0 {
                     let u = mu.trailing_zeros() as usize;
                     mu &= mu - 1;
-                    let ml = if !desc.ml_ptr[u].is_null() {
-                        desc.ml_ptr[u]
-                    } else {
-                        desc.ml_buf[u].as_ptr()
-                    };
+                    if (desc.ml_ready & (1u8 << u)) == 0 {
+                        let e23l = low_rows.add(desc.p23l_base);
+                        let s23l_u8 = *desc.o23l.get_unchecked(u);
+                        let t23l_u8 = *desc.o23l.get_unchecked(u + 1);
+                        let s23l = usize::from(s23l_u8);
+                        let len_l = fac_wrap_len(s23l_u8, t23l_u8);
+                        let mut acc = *low_ov.add(desc.l13_shift | usize::from(*e23l.add(s23l)));
+                        for i23 in (s23l + 1)..(s23l + len_l) {
+                            let m = *low_ov.add(desc.l13_shift | usize::from(*e23l.add(i23)));
+                            acc[0] |= m[0];
+                            acc[1] |= m[1];
+                            acc[2] |= m[2];
+                            acc[3] |= m[3];
+                        }
+                        desc.ml_bits.get_unchecked_mut(u).write(acc);
+                        desc.ml_ready |= 1u8 << u;
+                    }
+                    let ml = desc.ml_bits.get_unchecked(u).assume_init_ref();
 
                     let mut mv = m22;
                     while mv != 0 {
                         let v = mv.trailing_zeros() as usize;
                         mv &= mv - 1;
-                        let s22l_u8 = *o22l.add(v);
-                        let t22l_u8 = *o22l.add(v + 1);
-                        let s22l = usize::from(s22l_u8);
-                        let t22l = s22l + fac_wrap_len(s22l_u8, t22l_u8);
-                        let mut a_l = 0u8;
-                        for i22 in s22l..t22l {
-                            a_l |= *ml.add(usize::from(*e22l.add(i22)) & rm);
-                            if a_l == 0x0F {
-                                break;
-                            }
-                        }
+                        let b_l = *r22_l_bits.get_unchecked(v);
+                        let mut a_l = u8::from((b_l & ml[0]) != 0)
+                            | (u8::from((b_l & ml[1]) != 0) << 1)
+                            | (u8::from((b_l & ml[2]) != 0) << 2)
+                            | (u8::from((b_l & ml[3]) != 0) << 3);
                         if a_l == 0 {
                             continue;
                         }
 
-                        // Compute `M_h[u]` lazily only after `a_l != 0`.
                         if (desc.mh_ready & (1u8 << u)) == 0 {
                             let e23h = high_rows.add(desc.p23h_base);
                             let s23h_u8 = *desc.o23h.get_unchecked(u);
                             let t23h_u8 = *desc.o23h.get_unchecked(u + 1);
                             let s23h = usize::from(s23h_u8);
                             let len_h = fac_wrap_len(s23h_u8, t23h_u8);
-                            if len_h == 1 {
-                                let r23 = usize::from(*e23h.add(s23h));
-                                desc.mh_ptr[u] = high_masks.add((desc.h13_shift | r23) << hr);
-                            } else {
-                                let dst = desc.mh_buf[u].as_mut_ptr();
-                                let words = hr_len / 8;
-                                let r23_0 = usize::from(*e23h.add(s23h));
-                                let src0 = high_masks.add((desc.h13_shift | r23_0) << hr);
-                                ptr::copy_nonoverlapping(src0, dst, hr_len);
-                                for i23 in (s23h + 1)..(s23h + len_h) {
-                                    let r23 = usize::from(*e23h.add(i23));
-                                    let src = high_masks.add((desc.h13_shift | r23) << hr);
-                                    for w in 0..words {
-                                        let d = dst.cast::<u64>().add(w);
-                                        let s = src.cast::<u64>().add(w).read_unaligned();
-                                        d.write_unaligned(d.read_unaligned() | s);
-                                    }
-                                }
+                            let mut acc =
+                                *high_ov.add(desc.h13_shift | usize::from(*e23h.add(s23h)));
+                            for i23 in (s23h + 1)..(s23h + len_h) {
+                                let m = *high_ov.add(desc.h13_shift | usize::from(*e23h.add(i23)));
+                                acc[0] |= m[0];
+                                acc[1] |= m[1];
+                                acc[2] |= m[2];
+                                acc[3] |= m[3];
                             }
+                            desc.mh_bits.get_unchecked_mut(u).write(acc);
                             desc.mh_ready |= 1u8 << u;
                         }
-
-                        let mh = if !desc.mh_ptr[u].is_null() {
-                            desc.mh_ptr[u]
-                        } else {
-                            desc.mh_buf[u].as_ptr()
-                        };
-                        let s22h_u8 = *o22h.add(v);
-                        let t22h_u8 = *o22h.add(v + 1);
-                        let s22h = usize::from(s22h_u8);
-                        let t22h = s22h + fac_wrap_len(s22h_u8, t22h_u8);
-                        for i22 in s22h..t22h {
-                            if (*mh.add(usize::from(*e22h.add(i22)) >> 1) & a_l) != 0 {
+                        if (r22_h_ready & (1u8 << v)) == 0 {
+                            let s22h_u8 = *o22h.add(v);
+                            let t22h_u8 = *o22h.add(v + 1);
+                            let s22h = usize::from(s22h_u8);
+                            let t22h = s22h + fac_wrap_len(s22h_u8, t22h_u8);
+                            let mut b_h = 0u64;
+                            for i22 in s22h..t22h {
+                                b_h |= 1u64 << (usize::from(*e22h.add(i22)) >> 1);
+                            }
+                            *r22_h_bits.get_unchecked_mut(v) = b_h;
+                            r22_h_ready |= 1u8 << v;
+                        }
+                        let b_h = *r22_h_bits.get_unchecked(v);
+                        let mh = desc.mh_bits.get_unchecked(u).assume_init_ref();
+                        while a_l != 0 {
+                            let ov33 = a_l.trailing_zeros() as usize;
+                            a_l &= a_l - 1;
+                            if (b_h & *mh.get_unchecked(ov33)) != 0 {
                                 return true;
                             }
                         }
@@ -1582,7 +2006,8 @@ impl FactoredTables {
                 return false;
             }
 
-            // Fallback for `W > 12` (where `1 << lr > 64`).
+            // Fallback for `W > 12` (where `lr > 6 || hr > 6`).
+            let high_masks = self.high_half_masks.as_ptr();
             let low_masks = self.low_half_masks.as_ptr();
             let e23l = low_rows.add(desc.p23l_base);
             let e23h = high_rows.add(desc.p23h_base);
@@ -1712,16 +2137,22 @@ impl Tables {
         };
 
         let factored = if use_factored || use_split_lookahead != 0 {
-            Some(FactoredTables::build(width, &rule_eval, memusage))
+            let num_threads = (params[P_NUMTHREADS].max(1)) as usize;
+            Some(FactoredTables::build(
+                width,
+                num_threads,
+                &rule_eval,
+                memusage,
+            ))
         } else {
             None
         };
 
-        if let Some(ref pt) = pair {
+        if let Some(ref pt) = pair
+            && width > FLAT_MAX_WIDTH
+        {
             let mut scratch = BuildScratch::new(width, hdr_words);
-            for row2 in 0..n {
-                pt.build_table(0, row2, &rule_eval, &row_order, &mut scratch, memusage);
-            }
+            pt.build_table(0, 0, &rule_eval, &row_order, &mut scratch, memusage);
         }
 
         Self {

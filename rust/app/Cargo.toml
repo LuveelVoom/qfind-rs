@@ -15,7 +15,6 @@ default = []
 la-verify = []
 
 [dependencies]
-clap = "4"
 libc = "0.2"
 qfind-pure-rs = { path = "../qfind-pure-rs" }
 
@@ -29,5 +28,6 @@ opt-level = 2
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+strip = true
 
 [workspace]

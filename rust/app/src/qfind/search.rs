@@ -1,4 +1,4 @@
-use std::cell::{Cell, UnsafeCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize,
     Ordering,
@@ -70,7 +70,7 @@ struct PersistentPool {
     num_threads: usize,
     gen_counter: Cell<usize>,
     shared: Arc<PoolShared>,
-    handles: Vec<JoinHandle<()>>,
+    handles: RefCell<Vec<JoinHandle<()>>>,
 }
 
 impl PersistentPool {
@@ -93,9 +93,24 @@ impl PersistentPool {
             }),
             oversubscribed,
         });
-        let mut handles = Vec::with_capacity(num_threads.saturating_sub(1));
-        for tid in 1..num_threads {
-            let s = Arc::clone(&shared);
+        Self {
+            num_threads,
+            gen_counter: Cell::new(0),
+            shared,
+            handles: RefCell::new(Vec::new()),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spawn_helpers(&self) {
+        let mut handles = self.handles.borrow_mut();
+        if !handles.is_empty() {
+            return;
+        }
+        handles.reserve_exact(self.num_threads.saturating_sub(1));
+        for tid in 1..self.num_threads {
+            let s = Arc::clone(&self.shared);
             handles.push(std::thread::spawn(move || {
                 let mut local_gen = 0usize;
                 let spin_ceiling = Duration::from_millis(1);
@@ -147,18 +162,15 @@ impl PersistentPool {
                 }
             }));
         }
-        Self {
-            num_threads,
-            gen_counter: Cell::new(0),
-            shared,
-            handles,
-        }
     }
 
     fn run<F: Fn(usize) + Sync>(&self, f: F) {
         if self.num_threads <= 1 {
             f(0);
             return;
+        }
+        if self.handles.borrow().is_empty() {
+            self.spawn_helpers();
         }
         fn trampoline<F: Fn(usize) + Sync>(data: *const (), tid: usize) {
             // SAFETY: `data` points to `f: F` on the caller's stack, which remains live until all
@@ -200,7 +212,8 @@ impl PersistentPool {
 
 impl Drop for PersistentPool {
     fn drop(&mut self) {
-        if self.handles.is_empty() {
+        let handles = self.handles.get_mut();
+        if handles.is_empty() {
             return;
         }
         self.shared.coord.shutdown.store(true, Ordering::Relaxed);
@@ -214,7 +227,7 @@ impl Drop for PersistentPool {
             let _guard = self.shared.park.lock.lock().expect("pool lock");
             self.shared.park.cvar.notify_all();
         }
-        for handle in self.handles.drain(..) {
+        for handle in handles.drain(..) {
             let _ = handle.join();
         }
     }
@@ -453,7 +466,7 @@ impl SearchContext {
             }
             x += 1;
         }
-        if n == 0 {
+        if n < 2 {
             self.pre_n = 0;
             self.pre_cursor = 0;
             return;
@@ -507,6 +520,8 @@ impl SearchContext {
                 (8, 0, false) => run_precompute!(8, MODE_PAIR),
                 (9, 0, false) => run_precompute!(9, MODE_PAIR),
                 (10, 0, false) => run_precompute!(10, MODE_PAIR),
+                (8, 0, true) => run_precompute!(8, MODE_FACTORED),
+                (9, 0, true) => run_precompute!(9, MODE_FACTORED),
                 (10, 0, true) => run_precompute!(10, MODE_FACTORED),
                 (11, 0, true) => run_precompute!(11, MODE_FACTORED),
                 (12, 0, true) => run_precompute!(12, MODE_FACTORED),
@@ -573,7 +588,7 @@ impl SearchContext {
             let mut match_flag = true;
             {
                 let ext_rows = self.queue.ext_rows.get_mut().expect("ext_rows mutex");
-                if let Some(ref er) = ext_rows[di] {
+                if let Some(Some(er)) = ext_rows.get(di) {
                     let start_row = usize::from(er[1]) + 1;
                     for i in 0..(2 * period) {
                         if er[start_row - i] != path_rows[curr_row - 1 - i] {
@@ -587,8 +602,8 @@ impl SearchContext {
                 } else {
                     match_flag = false;
                 }
-                if !match_flag {
-                    ext_rows[di] = None;
+                if !match_flag && let Some(slot) = ext_rows.get_mut(di) {
+                    *slot = None;
                 }
             }
 
@@ -668,14 +683,14 @@ impl SearchContext {
                         }
                     } else {
                         let ext_rows = self.queue.ext_rows.get_mut().expect("ext_rows mutex");
-                        if let Some(ref mut er) = ext_rows[di] {
+                        if let Some(Some(er)) = ext_rows.get_mut(di) {
                             er[1] = er[0] + 1;
                         }
                     }
                 }
                 if !dropped {
                     let ext_rows = self.queue.ext_rows.get_mut().expect("ext_rows mutex");
-                    if let Some(ref er) = ext_rows[di]
+                    if let Some(Some(er)) = ext_rows.get(di)
                         && er[1] > er[0]
                     {
                         ext_rows[di] = None;
@@ -854,6 +869,8 @@ impl SearchContext {
                     (8, 0, false) => run_single!(8, MODE_PAIR),
                     (9, 0, false) => run_single!(9, MODE_PAIR),
                     (10, 0, false) => run_single!(10, MODE_PAIR),
+                    (8, 0, true) => run_single!(8, MODE_FACTORED),
+                    (9, 0, true) => run_single!(9, MODE_FACTORED),
                     (10, 0, true) => run_single!(10, MODE_FACTORED),
                     (11, 0, true) => run_single!(11, MODE_FACTORED),
                     (12, 0, true) => run_single!(12, MODE_FACTORED),
@@ -893,6 +910,7 @@ impl SearchContext {
                 next_rephase: self.queue.next_rephase,
                 full_period: self.queue.full_period,
                 ext_rows: &self.queue.ext_rows,
+                ext_rows_cap: self.queue.ext_rows_cap,
                 active_ext_idx,
                 symmetry: self.queue.symmetry,
                 n_rows_in_state: self.queue.n_rows_in_state,
@@ -953,6 +971,8 @@ impl SearchContext {
                     (8, 0, false) => run_parallel!(8, MODE_PAIR),
                     (9, 0, false) => run_parallel!(9, MODE_PAIR),
                     (10, 0, false) => run_parallel!(10, MODE_PAIR),
+                    (8, 0, true) => run_parallel!(8, MODE_FACTORED),
+                    (9, 0, true) => run_parallel!(9, MODE_FACTORED),
                     (10, 0, true) => run_parallel!(10, MODE_FACTORED),
                     (11, 0, true) => run_parallel!(11, MODE_FACTORED),
                     (12, 0, true) => run_parallel!(12, MODE_FACTORED),
@@ -1171,6 +1191,12 @@ fn look_ahead_dispatch(
                 tables, phases, worker, memusage, path_rows, cand_row, row_phase,
             ),
             (10, 0, false) => look_ahead_pair_w::<10>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (8, 0, true) => look_ahead_factored_w::<8>(
+                tables, phases, worker, memusage, path_rows, cand_row, row_phase,
+            ),
+            (9, 0, true) => look_ahead_factored_w::<9>(
                 tables, phases, worker, memusage, path_rows, cand_row, row_phase,
             ),
             (10, 0, true) => look_ahead_factored_w::<10>(
@@ -1484,6 +1510,7 @@ impl DfsQueue for SingleQueueView<'_> {
             &as_atomic_u32_slice(std::slice::from_mut(&mut self.queue.ext_index[slot_idx]))[0];
         Queue::save_extension_atomic(
             &self.queue.ext_rows,
+            self.queue.ext_rows_cap,
             slot,
             start_row,
             how_deep,
@@ -1741,7 +1768,7 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
     if ext_index > 1 {
         let taken = {
             let mut guard = q.ext_rows_lock().lock().expect("ext_rows mutex");
-            if let Some(ref er) = guard[ext_index] {
+            if let Some(Some(er)) = guard.get(ext_index) {
                 let mut match_flag = true;
                 let s_row = usize::from(er[1]) + 1;
                 for i in 0..(2 * p) {
@@ -1991,6 +2018,7 @@ struct ParallelQueueView<'a> {
     next_rephase: Node,
     full_period: bool,
     ext_rows: &'a Mutex<Vec<Option<Vec<Row>>>>,
+    ext_rows_cap: usize,
     active_ext_idx: &'a [AtomicU32],
     symmetry: i32,
     n_rows_in_state: usize,
@@ -2096,6 +2124,7 @@ impl ParallelQueueView<'_> {
             head_depth: len as i64,
             tail_depth: len as i64,
             ext_rows: Mutex::new(Vec::new()),
+            ext_rows_cap: self.ext_rows_cap,
             ext_index: Vec::new(),
             ext_q_head: 0,
             ext_q_tail: 0,
@@ -2154,6 +2183,7 @@ impl DfsQueue for &ParallelQueueView<'_> {
     ) {
         Queue::save_extension_atomic(
             self.ext_rows,
+            self.ext_rows_cap,
             &self.active_ext_idx[active_idx],
             start_row,
             how_deep,

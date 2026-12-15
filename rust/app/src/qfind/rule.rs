@@ -380,6 +380,7 @@ pub struct RuleEval {
     pub symmetry: i32,
     pub boundary_sym: i32,
     pub gutter_skew: i32,
+    pub has_forbidden: bool,
 }
 
 impl RuleEval {
@@ -391,6 +392,7 @@ impl RuleEval {
         gutter_skew: i32,
     ) -> Self {
         let mut table3x3 = [0i8; 512];
+        let mut has_forbidden = false;
         let mut p = 0;
         for row1 in 0..8usize {
             for row2 in 0..8usize {
@@ -402,7 +404,11 @@ impl RuleEval {
                         | ((row3 & 7) << 2)
                         | ((row2 & 1) << 1)
                         | (row1 & 1);
-                    table3x3[p] = rule_table[idx] as i8;
+                    let v = rule_table[idx] as i8;
+                    if v < 0 {
+                        has_forbidden = true;
+                    }
+                    table3x3[p] = v;
                     p += 1;
                 }
             }
@@ -413,6 +419,7 @@ impl RuleEval {
             symmetry,
             boundary_sym,
             gutter_skew,
+            has_forbidden,
         }
     }
 
@@ -570,6 +577,7 @@ impl RuleEval {
         }
     }
 
+    #[inline(always)]
     pub fn evolve_row_high(&self, mut row1: i32, mut row2: i32, mut row3: i32, bits: usize) -> i32 {
         let w = self.width;
         if self.boundary_sym == SYM_GUTTER && self.gutter_skew == 0 {
@@ -599,6 +607,7 @@ impl RuleEval {
         row4
     }
 
+    #[inline(always)]
     pub fn evolve_row_low(&self, row1: i32, row2: i32, row3: i32, bits: usize) -> i32 {
         if self.symmetry == SYM_GUTTER && self.gutter_skew == 0 {
             let the_bit = (row1 & 1) + ((row2 & 1) << 1) + ((row3 & 1) << 2);
@@ -633,9 +642,122 @@ impl RuleEval {
         row4
     }
 
+    /// Batch-compute `evolve_row_low(row1, row2, row3, bits)` for `row3 in 0..out.len()`,
+    /// hoisting symmetry/gutter checks and skipping `-1` forbidden branches when `!has_forbidden`.
+    #[inline]
+    pub fn evolve_row_low_batch(&self, row1: i32, row2: i32, bits: usize, out: &mut [i32]) {
+        let check_gutter = self.symmetry == SYM_GUTTER && self.gutter_skew == 0;
+        let check_asym = self.symmetry == SYM_ASYM;
+        let sym_mirror = self.symmetry == SYM_ODD || self.symmetry == SYM_EVEN;
+        let sym_shift = usize::from(self.symmetry == SYM_ODD);
+        let r1_low = row1 & 1;
+        let r2_low = row2 & 1;
+        let (r1s, r2s) = if sym_mirror {
+            (
+                (row1 << 1) + ((row1 >> sym_shift) & 1),
+                (row2 << 1) + ((row2 >> sym_shift) & 1),
+            )
+        } else {
+            (row1 << 1, row2 << 1)
+        };
+        let r1_a = row1 << 2;
+        let r2_a = row2 << 2;
+        if !self.has_forbidden {
+            for (r3_idx, slot) in out.iter_mut().enumerate() {
+                let row3 = r3_idx as i32;
+                if check_gutter {
+                    let the_bit = r1_low + (r2_low << 1) + ((row3 & 1) << 2);
+                    if self.evolve_bit(the_bit, 0, the_bit) != 0 {
+                        *slot = -1;
+                        continue;
+                    }
+                }
+                if check_asym && self.evolve_bit(r1_a, r2_a, row3 << 2) != 0 {
+                    *slot = -1;
+                    continue;
+                }
+                let r3s = if sym_mirror {
+                    (row3 << 1) + ((row3 >> sym_shift) & 1)
+                } else {
+                    row3 << 1
+                };
+                let mut row4 = self.evolve_bit(r1s, r2s, r3s);
+                for j in 1..bits {
+                    row4 |= self.evolve_bit_shift(row1, row2, row3, j - 1) << j;
+                }
+                *slot = row4;
+            }
+        } else {
+            for (r3_idx, slot) in out.iter_mut().enumerate() {
+                *slot = self.evolve_row_low(row1, row2, r3_idx as i32, bits);
+            }
+        }
+    }
+
+    /// Batch-compute `evolve_row_high(row1, row2, idx << hishift, bits)` for `idx in 0..out.len()`,
+    /// hoisting boundary-symmetry checks and skipping `-1` forbidden branches when `!has_forbidden`.
+    #[inline]
+    pub fn evolve_row_high_batch(
+        &self,
+        row1: i32,
+        row2: i32,
+        hishift: usize,
+        bits: usize,
+        out: &mut [i32],
+    ) {
+        let w = self.width;
+        let check_gutter = self.boundary_sym == SYM_GUTTER && self.gutter_skew == 0;
+        let check_undef = self.boundary_sym == SYM_UNDEF;
+        let boundary_mirror = self.boundary_sym == SYM_ODD || self.boundary_sym == SYM_EVEN;
+        let boundary_shift = usize::from(self.boundary_sym == SYM_ODD);
+        let bs = w.saturating_sub(1 + boundary_shift);
+        let r1_top = row1 >> (w - 1);
+        let r2_top = row2 >> (w - 1);
+        let (r1_ext, r2_ext) = if boundary_mirror {
+            (
+                row1 + (((row1 >> bs) & 1) << w),
+                row2 + (((row2 >> bs) & 1) << w),
+            )
+        } else {
+            (row1, row2)
+        };
+        if !self.has_forbidden {
+            let start_j = w - bits;
+            for (idx, slot) in out.iter_mut().enumerate() {
+                let row3 = (idx << hishift) as i32;
+                if check_gutter {
+                    let the_bit = r1_top + (r2_top << 1) + ((row3 >> (w - 1)) << 2);
+                    if self.evolve_bit(the_bit, 0, the_bit) != 0 {
+                        *slot = -1;
+                        continue;
+                    }
+                }
+                if check_undef && self.evolve_bit_shift(row1, row2, row3, w - 1) != 0 {
+                    *slot = -1;
+                    continue;
+                }
+                let r3_ext = if boundary_mirror {
+                    row3 + (((row3 >> bs) & 1) << w)
+                } else {
+                    row3
+                };
+                let mut row4 = 0;
+                for j in start_j..w {
+                    row4 |= self.evolve_bit_shift(r1_ext, r2_ext, r3_ext, j - 1) << j;
+                }
+                *slot = row4;
+            }
+        } else {
+            for (idx, slot) in out.iter_mut().enumerate() {
+                *slot = self.evolve_row_high(row1, row2, (idx << hishift) as i32, bits);
+            }
+        }
+    }
+
     pub fn gen_stat_counts(&self, row_order_weight: &mut [u32]) {
         let w = self.width;
-        let mut cnt = vec![0u32; 128usize << w];
+        let stride = 2usize << w;
+        let mut cnt = vec![0u32; 64 * stride];
         let s: usize = if self.symmetry == SYM_ODD {
             2
         } else if self.symmetry == SYM_EVEN {
@@ -647,13 +769,15 @@ impl RuleEval {
             for row2 in 0..2usize {
                 for row3 in 0..2usize {
                     if self.evolve_bit(row1 as i32, row2 as i32, row3 as i32) == 0 {
-                        let idx = (1 << 6) + (row1 << 4) + (row2 << 2) + row3;
+                        let tail = (row1 << 4) + (row2 << 2) + row3;
+                        let idx = tail * stride + 1;
                         cnt[idx] = cnt[idx].wrapping_add(1);
                     }
                 }
             }
         }
         for nb in 0..w {
+            let base = 1usize << nb;
             for row1 in 0..8usize {
                 for row2 in 0..8usize {
                     for row3 in 0..8usize {
@@ -667,12 +791,18 @@ impl RuleEval {
                         let row4b = self.evolve_bit(row1 as i32, row2 as i32, row3 as i32);
                         let dst_tail = ((row1 & 3) << 4) + ((row2 & 3) << 2) + (row3 & 3);
                         let src_tail = ((row1 >> 1) << 4) + ((row2 >> 1) << 2) + (row3 >> 1);
-                        let base = 1usize << nb;
-                        for row4 in 0..base {
-                            let src = ((base + row4) << 6) + src_tail;
-                            let shifted = (((base + row4) << 1) as isize + row4b as isize) as usize;
-                            let dst = (shifted << 6) + dst_tail;
-                            cnt[dst] = cnt[dst].wrapping_add(cnt[src]);
+                        let src_off = src_tail * stride + base;
+                        let dst_off =
+                            dst_tail * stride + (((base << 1) as isize + row4b as isize) as usize);
+                        // SAFETY: `src_off + row4 < 64 * stride` and `dst_off + 2 * row4 < 64 * stride`
+                        // because `base = 1 << nb`, `nb < w`, `row4 < base`, and `stride = 2 << w`.
+                        unsafe {
+                            let ptr = cnt.as_mut_ptr();
+                            for row4 in 0..base {
+                                let v = *ptr.add(src_off + row4);
+                                let d = ptr.add(dst_off + (row4 << 1));
+                                *d = (*d).wrapping_add(v);
+                            }
                         }
                     }
                 }
@@ -690,8 +820,9 @@ impl RuleEval {
                         ) == 0
                     {
                         let tail = (row1 << 4) + (row2 << 2) + row3;
-                        for (row4, slot) in row_order_weight.iter_mut().enumerate().take(full) {
-                            *slot = slot.wrapping_add(cnt[((full + row4) << 6) + tail]);
+                        let src = &cnt[tail * stride + full..tail * stride + full + full];
+                        for (slot, &v) in row_order_weight.iter_mut().take(full).zip(src.iter()) {
+                            *slot = slot.wrapping_add(v);
                         }
                     }
                 }

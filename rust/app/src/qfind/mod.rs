@@ -212,6 +212,7 @@ pub fn run(args_os: &[OsString]) -> ExitCode {
                 tables.decode_cap,
                 cache_size,
                 use_cache,
+                tables.use_factored,
             )
         })
         .collect();

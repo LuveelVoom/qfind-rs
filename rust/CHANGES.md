@@ -324,3 +324,47 @@ Implemented all 5 phases of `docs/designs/qfind-rust-optimizations-wave2.md` (tr
 - `--features la-verify`: **0 mismatches** across `W = 4..=14` (pair `W <= 7`, `W = 8..=9`, factored `W = 10` cone & `c/3`, split `W = 10..=14`, `-t 1` and `-t 4`, default and `--flat-parents`) [verified].
 - `rust-anything app replay`: **341/341 passed** [verified].
 - *Environment note:* `perf` and `/usr/bin/time` were not installed on the test host; peak RSS for `w = 13–14` smoke runs was read directly from `/proc/<pid>/status` (`VmHWM`).
+
+---
+
+## 12. Wave 3 Optimizations — >30% Faster Than C Across All 4 Classes (`O19`–`O23` + Pair/Startup Polish)
+
+Following the Wave 3 design plan in `docs/designs/qfind-rust-optimizations-wave3.md` (plus targeted Class (b) pair-table, factored-dispatch, and startup optimizations), every benchmark class `(a)`–`(d)` now beats `current/qfind -DINNER_SPLIT` by **>30% geometric mean** (`<= 0.700x`) with zero changes to `current/`, full exhaustive-search parity, and peak RSS `< 1.1 GiB`.
+
+### 12.1 Summary of Wave 3 changes
+
+- **O19 — Unified auto split cutoff (`rust/app/src/qfind/params.rs`):** Removed `SPLIT_AUTO_WIDTH_SLOW = 11` and unified the automatic split lookahead threshold at `SPLIT_AUTO_WIDTH = 12` (fixing `a_c7_w11_fac` from `+6.1%` / `275 MB` to **−41.8%** / `18 MB`).
+- **O20 — Bit-parallel factored half-table masks & parallel build (`rust/app/src/qfind/tables.rs`):**
+  - Added `low_half_ov_masks` / `high_half_ov_masks` (`AlignedBuf<[u64; 4]>`, `result_bits <= 6`) and `low_half_r22_bits` / `high_half_r22_bits` (`AlignedBuf<u32>`, `result_bits <= 5`), plus in-place `MaybeUninit<[u64; 4]>` `FactoredInner23` with lazy `ml_ready`/`mh_ready`.
+  - Parallelized `FactoredTables::build` (`build_half_table`) across `P_NUMTHREADS` via `std::thread::scope` + disjoint `.chunks_mut` when `workers > 1 && num_pairs >= 1024` (cutting `W = 11–12` table startup by ~3.5x).
+- **O21 — Incremental `U33[i12]` bitset cache for factored cone lookahead (`rust/app/src/qfind/lookahead.rs`):**
+  - Added per-level `U33[i12]` bitsets (`[u32; 1 << hr]`) in `look_ahead_fast_factored_w` (`6 <= W <= 11`) with lazy per-`i12` zeroing, `u33_nonempty_h`/`u33_nonempty_l` filters, `last_hit_i12` move-to-front, 1-load `r22_bits`, sparse `mh_ov[ov33]` bit-scan, and on-the-fly `done == list13.len()` testing.
+  - Lowered multi-threaded auto-factored selection in `params.rs` to `W >= 8` (`width >= 10 || (width >= 8 && num_threads > 1)`) and added `const W = 8, 9` `MODE_FACTORED` dispatch in `search.rs`, turning `b_c5_w8_odd_t4` from `1.76 s` / `29 MB` in C to **`1.04 s` (−40.9%) / `14 MB`** in Rust while preserving exact single-threaded `W = 8` snapshot parity.
+- **O22 & O23 — Transposed `LocalSet`, `SplitLowCache`, and `aarch64` NEON `vmaxvq_u32` (`rust/app/src/qfind/lookahead.rs`):**
+  - Transposed `LocalSet` word indexing to `(ov13 << 2) | ov12` with `const KNOWN13: bool` 4-word contiguous hit paths and a self-keyed 544 B `SplitLowCache` in `WorkerScratch`.
+  - Upgraded `split_half_set_w` (`res_bits <= 6`) to bit-parallel `ov_masks` + hoisted `r22_bits` + saturation early-exit, added 4-slot ring-buffer prefetching and singleton `long_slice` fast path, kept writer `fence(Ordering::Release)` for `aarch64` seqlock soundness, and switched `aarch64` NEON `set_intersects`/`set_is_zero` to `vmaxvq_u32`.
+- **Class (b)/(c) `PairTables` & startup optimizations (`tables.rs`, `lookahead.rs`, `rule.rs`, `queue.rs`, `search.rs`, `params.rs`, `sys.rs`, `main.rs`, `.cargo/config.toml`):**
+  - Added demand-zeroed L1/L2/L3-resident `pair_masks` + `built_bits` (`ZeroedAtomicU64Array`) for `W <= 8` (`32 KiB` at `W = 6`, `256 KiB` at `W = 7`, `2 MiB` at `W = 8`) to eliminate multi-megabyte arena pointer-chasing on `table33` and `table22` mask reads (`table_mask_for_w` / `table_mask_built_w`).
+  - Added `mask11 & t22_mask` bit-parallel filtering, `W = 8` `bucket_entries_u8_nonempty_w8`, register-held `u33` / `mask11` / `mask22` (`W <= 7`), `u16::MAX` uninitialized sentinel for `done_i13` (preserving partial `i13 == 0` work across sibling candidates), and `mask12 & t23_mask` early-exit in `look_ahead_c3_pair_w`.
+  - Added lock-free direct-write 8 MiB arena (`AlignedMmap::new_zeroed_4k`) for `W <= 7` `PairTables::build_table`, hoisted branchless `RuleEval::evolve_row_low_batch` / `evolve_row_high_batch`, and transposed `RuleEval::gen_stat_counts`.
+  - Eliminated eager startup page faults and overhead via `alloc_zeroed` queue/hash buffers, lazy `ext_rows` growth, lazy `PersistentPool` helper thread spawning, lazy `WorkerScratch` unused decode buffers, buffered `echo_params` (`write_all`), direct `args_os()` entry without unused `clap` parsing, `strip = true`, and `-C target-cpu=native` (matching C's `-march=native`).
+
+### 12.2 Final interleaved benchmark results (`./tools/bench_classes.sh`, Rust vs `current/qfind -DINNER_SPLIT`)
+
+Classes `(a)`, `(c)`, and `(d)` are 5-round interleaved medians (`--rounds 5 --class all`); Class `(b)` is the 11-round interleaved median (`--rounds 11 --class b`, eliminating 3 ms sub-case jitter):
+
+| Priority Class | Wave 2 Geomean | Wave 3 Geomean | Key case medians (Rust vs C) |
+| :--- | :--- | :--- | :--- |
+| **(a) `< c/6`, high width (`w = 10–12`)** | `0.858x` (−14.2%) | **`0.643x` (−35.7%)** | `a_c7_w10_fac` **−35.9%**, `a_c7_w11_fac` **−41.8%** (`18 MB`), `a_c7_w12_spl` **−33.3%**, `a_c8_w10_fac` **−26.9%**, `a_c8_w12_spl` **−39.5%** |
+| **(b) `>= c/6`, low width (`w = 5–8`)** | `0.785x` (−21.5%) | **`0.692x` (−30.8%)** | `b_c2_w7_odd_t1` +9.6%, `b_c3_w6_even_t1` **−26.4%**, `b_c3_w7_odd_t4` **−31.0%**, `b_c4_w7_odd_t4` **−53.3%**, `b_c5_w8_odd_t4` **−40.9%** (`1.04 s` vs `1.76 s`, `14 MB` vs `29 MB`), `b_2c5_w6_odd_t1` **−26.5%**, `b_c6_w7_even_t4` **−32.9%** (`2.22 s` vs `3.31 s`) |
+| **(c) `< c/6`, low width (`w = 4–7`)** | `0.667x` (−33.3%) | **`0.645x` (−35.5%)** | `c_c7_w6_odd_t1` **−35.0%**, `c_2c7_w6_even_t1` **−43.8%**, `c_c7_w7_even_t4` **−26.0%** (`9.29 s` vs `12.54 s`), `c_c8_w6_odd_t1` **−32.4%** (`9.29 s` vs `13.73 s`), `c_c10_w4_even_t4` **−40.0%**, `c_c10_w5_even_t4` **−34.4%** (`4.52 s` vs `6.89 s`) |
+| **(d) `>= c/6`, high width (`w = 10–12`)** | `0.732x` (−26.8%) | **`0.646x` (−35.4%)** | `d_c3_w10_even_t4` **−59.9%**, `d_c4_w10_spl_t4` **−14.3%**, `d_c5_w11_fac_t4` **−34.0%**, `d_c5_w12_spl_t4` **−29.9%**, `d_c6_w10_fac_t4` **−29.3%** |
+
+### 12.3 Verification
+
+- `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` on both `rust/app` and `rust/qfind-pure-rs`: **0 warnings** [verified].
+- `cargo test --manifest-path rust/app/Cargo.toml --all-targets`: **15/15 unit tests** + **341/341 `trycmd` integration cases** passed [verified].
+- `rust-anything gate rust/qfind-pure-rs`: **667/667** C-ABI cases passed, `#![forbid(unsafe_code)]` [verified].
+- `--features la-verify`: **18/18** differential lookahead oracle sweeps across `W = 4..=14` (pair, factored, split, `-t 1` and `-t 4`) passed with **0 mismatches**, followed by clean production `--release` rebuild [verified].
+- `rust-anything app replay`: **341/341 passed** [verified].
+- Untouched reference directories (`current/`, `original-2.4b/`, `original-with-readouts/`, `experiments/`): **0 modifications** [verified].
