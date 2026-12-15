@@ -368,3 +368,58 @@ Classes `(a)`, `(c)`, and `(d)` are 5-round interleaved medians (`--rounds 5 --c
 - `--features la-verify`: **18/18** differential lookahead oracle sweeps across `W = 4..=14` (pair, factored, split, `-t 1` and `-t 4`) passed with **0 mismatches**, followed by clean production `--release` rebuild [verified].
 - `rust-anything app replay`: **341/341 passed** [verified].
 - Untouched reference directories (`current/`, `original-2.4b/`, `original-with-readouts/`, `experiments/`): **0 modifications** [verified].
+
+---
+
+## 13. Wave 4 Optimizations — Global Dense `r22_bits64`, Factorized `list11`, Split `u33_cache` + L0 Cache, Flat `bucket_masks`, and Optional `--long` Benchmark Suite (`O24`–`O28`)
+
+Re-evaluated the global dense `r22_bits` table for long-running searches (where multi-millisecond table build is completely amortized over hours/days), added an optional `--long` steady-state benchmark mode to `tools/bench_classes.sh`, and implemented five high-impact algorithmic & cache-hierarchy optimizations (`O24`–`O28`):
+
+### 13.1 Summary of Wave 4 changes
+
+- **O24 — Global dense `r22_bits64` for `result_bits == 6` (`rust/app/src/qfind/tables.rs`, `lookahead.rs`):**
+  - Added `low_half_r22_bits64` and `high_half_r22_bits64` (`AlignedBuf<u64>`, 32 MiB per half at `result_bits == 6`, built in parallel inside `FactoredTables::build_half_table`), covering `W = 11` high half, `W = 12` both halves, and `W = 13` low half.
+  - Added compile-time-width `low_r22_bits_w::<W>` / `high_r22_bits_w::<W>` helpers and wired 1-load `r22_bits` into `look_ahead_fast_factored_w`, `split_half_set_w` (`W = 10..=12`), and `factored_inner_with_23_m22_w` (`W = 10..=12`), eliminating scalar `for i22` byte-gather loops.
+  - On steady-state `W = 11` (`la_c7_w11_fac`), combined with O25, this delivers **−65.5%** wall-time reduction (**2.90x** faster than C, `2.31 s` vs `6.70 s`, `53 MB` RSS).
+- **O25 — Factorized `list11` bit-parallel lookahead (`rust/app/src/qfind/lookahead.rs`):**
+  - Eliminated Cartesian expansion of `list11` (`fac.rows_w` into `la_decode11`) in `look_ahead_fast_factored_w` (`6 <= W <= 11`), keeping `list11` in factored `(r11_l_bits[ov11], r11_h_bits[ov11])` bitmasks loaded in 1 instruction from `r22_bits` (automatically deduplicated).
+  - Intersected `r11_l_bits` / `r11_h_bits` directly against `low_half_ov_masks[p22l]` / `high_half_ov_masks[p22h]` with a 1-cycle `any_rl & p22l_any` skip, reducing per-`i12` work from `O(|l_slice| * |h_slice|)` to `O(|hit_l| + |hit_h|)` and cutting `a_c7_w10_fac` to **−45.2%** (`1.65 s` vs `3.02 s`).
+- **O26 — Per-`SplitLevel` lazy `SplitU33Cache` + thread-local non-atomic L0 `SplitCache` (`rust/app/src/qfind/lookahead.rs`):**
+  - Hoisted the `u11`-invariant `for u13 in list13 { for ov23 { u33 |= ov_masks[...] } }` reduction out of `split_half_set_w` into a self-keyed per-`SplitLevel` `SplitU33Cache` (using `MaybeUninit` to avoid 512 B/u12 stack zeroing, with `u33_any` and `plan_any_r22` 1-cycle pre-filters).
+  - Added a lazily allocated thread-local non-atomic SoA `L0SplitTable` (`512` slots = 4 KiB keys in L1d + 64 KiB sets in L2 per half) in `WorkerScratch`, with 4-word `KNOWN13` partial copies, L0-hit prefetch suppression, and preserved 4-word early-exit on global `SplitCache` hits in `lookup_and_intersects_w`.
+  - Cut `la_c7_w12_spl` by **−37.2%** (`15.55 s` vs `24.75 s`) and `la_c8_w12_spl` by **−34.6%** (`9.40 s` vs `14.37 s`).
+- **O27 — Inline flat `bucket_masks` (`W <= 6`) + `last_hit_i12` move-to-front (`rust/app/src/qfind/tables.rs`, `lookahead.rs`, `search.rs`):**
+  - Embedded 8-byte-aligned per-bucket `r22` bitmasks (`u16` at `W <= 4`, `u32` at `W = 5`, `u64` at `W = 6`; capped at `BKMASK_MAX_WIDTH = 6` because `W = 7` 2048 B/table spilled L3 from 4 MB to 41 MB) inside Tier 1 flat `PairTables`, replacing `list11` / `mask12` / `l22` inner loops with 1-load `bucket_mask_u64_w`.
+  - Added `last_hit_i12` move-to-front to `look_ahead_fast_pair_w` and `look_ahead_c3_pair_w`, plus `W = 6, 7` `MODE_FACTORED` dispatch in `search.rs` (confirmed `PairTables` remains faster than `FactoredTables` at `W <= 7`).
+- **O28 — Startup & benchmark harness (`rust/app/src/qfind/queue.rs`, `tools/bench_classes.sh`):**
+  - Switched `Queue::ext_index` to demand-zeroed `try_alloc_zeroed_vec`.
+  - Added optional `--long` steady-state benchmark mode (`./tools/bench_classes.sh --long [--rounds N] [--class a|b|c|d|all]`) with 15 longer-running cases across all 4 classes where startup/table-build overhead is amortized (< 1% of runtime).
+
+### 13.2 Final interleaved benchmark results (`./tools/bench_classes.sh`, Rust vs `current/qfind -DINNER_SPLIT`)
+
+**Short suite (`--rounds 5`, wall-time ratio `< 1.00` = Rust faster, speedup = `1 / ratio`):**
+
+| Priority Class | Wave 3 Geomean | Wave 4 Geomean (Speedup) | Key case medians (Rust vs C) |
+| :--- | :--- | :--- | :--- |
+| **(a) `< c/6`, high width (`w = 10–12`)** | `0.643x` (−35.7%) | **`0.617x` (−38.3%, +62.1% faster)** | `a_c7_w10_fac` **−45.2%**, `a_c7_w11_fac` **−42.9%** (`50 MB`), `a_c7_w12_spl` **−30.1%**, `a_c8_w10_fac` **−36.2%**, `a_c8_w12_spl` **−35.6%** |
+| **(b) `>= c/6`, low width (`w = 5–8`)** | `0.692x` (−30.8%) | **`0.721x` (−27.9%, +38.7% faster)** | `b_c4_w7_odd_t4` **−53.8%**, `b_c5_w8_odd_t4` **−45.2%** (`1.01 s` vs `1.84 s`, `14 MB` vs `29 MB`), `b_c6_w7_even_t4` **−32.2%** (3 micro-cases are 3–10 ms runs) |
+| **(c) `< c/6`, low width (`w = 4–7`)** | `0.645x` (−35.5%) | **`0.610x` (−39.0%, +63.9% faster)** | `c_c7_w6_odd_t1` **−37.3%**, `c_2c7_w6_even_t1` **−44.6%**, `c_c7_w7_even_t4` **−25.6%**, `c_c8_w6_odd_t1` **−37.9%** (`8.57 s` vs `13.80 s`), `c_c10_w4_even_t4` **−42.8%**, `c_c10_w5_even_t4` **−44.1%** (`3.91 s` vs `7.00 s`) |
+| **(d) `>= c/6`, high width (`w = 10–12`)** | `0.646x` (−35.4%) | **`0.620x` (−38.0%, +61.3% faster)** | `d_c3_w10_even_t4` **−57.1%**, `d_c4_w10_spl_t4` −2.5%, `d_c5_w11_fac_t4` **−43.5%**, `d_c5_w12_spl_t4` **−33.0%**, `d_c6_w10_fac_t4` **−42.3%** |
+
+**Optional `--long` steady-state suite (`./tools/bench_classes.sh --long --rounds 3 --class all`):**
+
+| Priority Class | Wave 4 `--long` Geomean (Speedup) | Case medians (Rust vs C) |
+| :--- | :--- | :--- |
+| **(a) `< c/6`, high width (`w = 10–12`)** | **`0.541x` (−45.9%, +84.8% faster)** | `la_c7_w10_fac` **−39.7%** (`38.39 s` vs `63.62 s`), `la_c7_w11_fac` **−65.5%** (`2.31 s` vs `6.70 s`), `la_c7_w12_spl` **−37.2%** (`15.55 s` vs `24.75 s`), `la_c8_w12_spl` **−34.6%** (`9.40 s` vs `14.37 s`) |
+| **(b) `>= c/6`, low width (`w = 7–8`)** | **`0.489x` (−51.1%, +104.5% faster)** | `lb_c4_w8_odd_t4` **−69.0%**, `lb_c5_w8_odd_t4` **−55.7%**, `lb_c6_w7_even_t4` **−32.7%** (`2.12 s` vs `3.15 s`), `lb_c6_w8_even_t4` **−38.1%** |
+| **(c) `< c/6`, low width (`w = 5–7`)** | **`0.621x` (−37.9%, +61.0% faster)** | `lc_c7_w7_even_t4` **−31.7%** (`10.02 s` vs `14.66 s`), `lc_c8_w6_odd_t1` **−36.5%** (`8.77 s` vs `13.81 s`), `lc_c10_w5_even_t4` **−44.8%** (`12.53 s` vs `22.68 s`) |
+| **(d) `>= c/6`, high width (`w = 10–12`)** | **`0.730x` (−27.0%, +37.0% faster)** | `ld_c4_w10_spl_t4` −4.9% (artificial `W=10` split override), `ld_c5_w11_fac_t4` **−34.8%**, `ld_c5_w12_spl_t4` **−26.4%**, `ld_c6_w10_fac_t4` **−37.9%** |
+
+### 13.3 Verification
+
+- `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` on both `rust/app` and `rust/qfind-pure-rs`: **0 warnings** [verified].
+- `cargo test --manifest-path rust/app/Cargo.toml --all-targets`: **15/15 unit tests** + **341/341 `trycmd` integration cases** passed [verified].
+- `rust-anything gate rust/qfind-pure-rs`: **667/667** C-ABI cases passed, `#![forbid(unsafe_code)]` [verified].
+- `--features la-verify`: **19/19** differential lookahead oracle sweeps across `W = 4..=14` (pair, factored, split, `-t 1` and `-t 4`) passed with **0 mismatches**, followed by clean production `--release` rebuild [verified].
+- `rust-anything app replay`: **341/341 passed** [verified].
+- Untouched reference directories (`current/`, `original-2.4b/`, `original-with-readouts/`, `experiments/`): **0 modifications** [verified].

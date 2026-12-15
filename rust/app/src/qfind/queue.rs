@@ -148,7 +148,8 @@ impl Queue {
             tail_depth: 0,
             ext_rows: Mutex::new(Vec::new()),
             ext_rows_cap,
-            ext_index: vec![0; ext_index_len],
+            ext_index: try_alloc_zeroed_vec::<u32>(ext_index_len)
+                .unwrap_or_else(|| vec![0; ext_index_len]),
             ext_q_head: 0,
             ext_q_tail: 0,
             prev_ext_q_head: 0,

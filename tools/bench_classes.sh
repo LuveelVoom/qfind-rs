@@ -3,7 +3,7 @@
 # against rust/app/target/release/qfind across search priority classes (a)-(d).
 #
 # Usage:
-#   ./tools/bench_classes.sh [--rounds N] [--class a|b|c|d|all] [--perf]
+#   ./tools/bench_classes.sh [--rounds N] [--class a|b|c|d|all] [--long] [--perf]
 #                            [--c-bin PATH] [--rust-bin PATH]
 set -euo pipefail
 
@@ -13,11 +13,13 @@ RUST_BIN="$ROOT/rust/app/target/release/qfind"
 ROUNDS=5
 CLASS_FILTER="all"
 USE_PERF=0
+USE_LONG=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --rounds) ROUNDS="$2"; shift 2 ;;
     --class) CLASS_FILTER="$2"; shift 2 ;;
+    --long) USE_LONG=1; shift ;;
     --perf) USE_PERF=1; shift ;;
     --c-bin) C_BIN="$2"; shift 2 ;;
     --rust-bin) RUST_BIN="$2"; shift 2 ;;
@@ -42,7 +44,7 @@ if [ ! -x "$RUST_BIN" ]; then
   exit 1
 fi
 
-exec python3 - "$C_BIN" "$RUST_BIN" "$ROUNDS" "$CLASS_FILTER" "$USE_PERF" <<'PYEOF'
+exec python3 - "$C_BIN" "$RUST_BIN" "$ROUNDS" "$CLASS_FILTER" "$USE_PERF" "$USE_LONG" <<'PYEOF'
 import math
 import os
 import re
@@ -52,15 +54,16 @@ import subprocess
 import sys
 import time
 
-c_bin, rust_bin, rounds_s, class_filter, use_perf_s = sys.argv[1:6]
+c_bin, rust_bin, rounds_s, class_filter, use_perf_s, use_long_s = sys.argv[1:7]
 rounds = int(rounds_s)
+use_long = int(use_long_s) != 0
 use_perf = int(use_perf_s) != 0 and shutil.which("perf") is not None
 if int(use_perf_s) != 0 and not use_perf:
     print("Note: `perf` not found on PATH; running wall-time + RSS benchmarks without hardware counters.", file=sys.stderr)
 
 # (class_id, name, args_str, stop_after_deepenings)
 # stop_after_deepenings == 0 means run to completion and verify ship count / max depth.
-CASES = [
+SHORT_CASES = [
     # Class (a): Low speed (< c/6), high width (w = 10-14)
     ("a", "a_c7_w10_fac", "-r B3/S23 -v c/7 -w 10 -s odd -t 4 -q 10 -h 10", 4),
     ("a", "a_c7_w11_fac", "-r B3/S23 -v c/7 -w 11 -s even -t 4 -q 10 -h 10", 2),
@@ -89,6 +92,32 @@ CASES = [
     ("d", "d_c5_w12_spl_t4", "-r B3/S23 -v c/5 -w 12 -s even -t 4 -q 10 -h 10", 3),
     ("d", "d_c6_w10_fac_t4", "-r B3/S23 -v c/6 -w 10 -s odd -t 4 -q 10 -h 10", 4),
 ]
+
+# Optional long-running steady-state cases (--long) where startup/table-build time is amortized
+# (< 1% of runtime), reflecting multi-hour/multi-day qfind searches.
+LONG_CASES = [
+    # Class (a): Low speed (< c/6), high width (w = 10-12)
+    ("a", "la_c7_w10_fac", "-r B3/S23 -v c/7 -w 10 -s odd -t 4 -q 11 -h 11", 5),
+    ("a", "la_c7_w11_fac", "-r B3/S23 -v c/7 -w 11 -s even -t 4 -q 11 -h 11", 3),
+    ("a", "la_c7_w12_spl", "-r B3/S23 -v c/7 -w 12 -s even -t 4 -q 10 -h 10", 4),
+    ("a", "la_c8_w12_spl", "-r B3/S23 -v c/8 -w 12 -s even -t 4 -q 10 -h 10", 4),
+    # Class (b): High speed (>= c/6), low width (w = 7-8)
+    ("b", "lb_c4_w8_odd_t4", "-r B3/S23 -v c/4 -w 8 -s odd -t 4 -q 12 -h 12", 10),
+    ("b", "lb_c5_w8_odd_t4", "-r B3/S23 -v c/5 -w 8 -s odd -t 4 -q 12 -h 12", 8),
+    ("b", "lb_c6_w7_even_t4", "-r B3/S23 -v c/6 -w 7 -s even -t 4", 0),
+    ("b", "lb_c6_w8_even_t4", "-r B3/S23 -v c/6 -w 8 -s even -t 4 -q 12 -h 12", 10),
+    # Class (c): Low speed (< c/6), low width (w = 5-7)
+    ("c", "lc_c7_w7_even_t4", "-r B3/S23 -v c/7 -w 7 -s even -t 4", 0),
+    ("c", "lc_c8_w6_odd_t1", "-r B3/S23 -v c/8 -w 6 -s odd -t 1", 0),
+    ("c", "lc_c10_w5_even_t4", "-r B3/S23 -v c/10 -s e -w 5 -t 4", 0),
+    # Class (d): High speed (>= c/6), high width (w = 10-12)
+    ("d", "ld_c4_w10_spl_t4", "-r B3/S23 -v c/4 -w 10 -s odd -t 4 --tables factored --lookahead-method split -q 12 -h 12", 12),
+    ("d", "ld_c5_w11_fac_t4", "-r B3/S23 -v c/5 -w 11 -s even -t 4 -q 12 -h 12", 7),
+    ("d", "ld_c5_w12_spl_t4", "-r B3/S23 -v c/5 -w 12 -s even -t 4 -q 12 -h 12", 5),
+    ("d", "ld_c6_w10_fac_t4", "-r B3/S23 -v c/6 -w 10 -s odd -t 4 -q 12 -h 12", 7),
+]
+
+CASES = LONG_CASES if use_long else SHORT_CASES
 
 selected = [c for c in CASES if class_filter == "all" or c[0] == class_filter]
 if not selected:
@@ -153,7 +182,8 @@ def median_iqr(xs):
     q3 = statistics.median(s[-mid:])
     return med, q3 - q1
 
-print(f"Interleaved 4-class benchmark: rounds={rounds}, class={class_filter}, perf={use_perf}")
+suite = "long" if use_long else "short"
+print(f"Interleaved 4-class benchmark ({suite}): rounds={rounds}, class={class_filter}, perf={use_perf}")
 print(f"  C   : {c_bin}")
 print(f"  Rust: {rust_bin}")
 print()
