@@ -97,6 +97,7 @@ pub struct SatPruneOpts {
     pub train_conf: i64,
     pub solve_conf: i64,
     pub gate: f64,
+    pub verbose: bool,
 }
 
 impl Default for SatPruneOpts {
@@ -109,6 +110,7 @@ impl Default for SatPruneOpts {
             train_conf: -1,
             solve_conf: -1,
             gate: -1.0,
+            verbose: false,
         }
     }
 }
@@ -305,6 +307,8 @@ pub fn print_help() {
             "  --sat-prune-conflicts <C>     conflict limit of a training solve (default: 5000)\n",
             "  --sat-prune-gate <F>          test every node while the estimated saving exceeds\n",
             "                                F times the cost (default: 2; 0 = always)\n",
+            "  --sat-prune-verbose           full per-step report (timings, calibration, gate\n",
+            "                                decision) instead of one line per step\n",
             "\n",
             "Memory options:\n",
             "  -c, --cache-mem <number>      allocate N megabytes per thread for a lookahead\n",
@@ -553,6 +557,7 @@ enum OptCode {
     SatPruneConflicts,
     SatPruneSolve,
     SatPruneGate,
+    SatPruneVerbose,
     MissingArg,
     Unknown,
 }
@@ -604,6 +609,7 @@ fn lookup_long_opt(name: &str) -> Option<(OptCode, bool)> {
         "sat-prune-conflicts" => (OptCode::SatPruneConflicts, true),
         "sat-prune-solve" => (OptCode::SatPruneSolve, true),
         "sat-prune-gate" => (OptCode::SatPruneGate, true),
+        "sat-prune-verbose" => (OptCode::SatPruneVerbose, false),
         _ => return None,
     };
     Some(entry)
@@ -877,6 +883,7 @@ pub fn parse_options(cfg: &mut Config, args: &[String]) -> Result<bool, u8> {
                 cfg.sat.solve_conf =
                     i64::from(read_int(cfg, opt_name, opt_arg.unwrap_or("")).max(0));
             }
+            OptCode::SatPruneVerbose => cfg.sat.verbose = true,
             OptCode::SatPruneGate => {
                 let arg = opt_arg.unwrap_or("");
                 match arg.trim().parse::<f64>() {

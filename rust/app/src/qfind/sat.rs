@@ -32,6 +32,7 @@ struct LqpConfig {
     train_conf: c_long,
     solve_conf: c_long,
     gate: f64,
+    verbose: c_int,
 }
 
 /// Per-node scratch passed from `pre` to `post`.
@@ -114,6 +115,7 @@ pub fn init(
         train_conf: o.train_conf as c_long,
         solve_conf: o.solve_conf as c_long,
         gate: o.gate,
+        verbose: c_int::from(o.verbose),
     };
     // SAFETY: `c` and the arrays it points to outlive the call; the C side copies them.
     unsafe { lqp_init(&c) };

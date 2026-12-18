@@ -70,6 +70,7 @@ typedef struct {
    int factor;
    long train_k, train_conf, solve_conf;
    double gate;
+   int verbose;                /* --sat-prune-verbose */
 } lqp_config;
 
 typedef struct {
@@ -89,6 +90,7 @@ void lqp_init(const lqp_config *c) {
    if (c->train_conf > 0) lqPruneConf = c->train_conf;
    if (c->solve_conf >= 0) lqSolveConf = c->solve_conf;
    if (c->gate >= 0) lqGateFactor = c->gate;
+   lqPruneVerbose = c->verbose;
 }
 
 /* once per deepening step, before the per-node loop; need[ph0] = 1 for every ph0 present in the queue */

@@ -769,6 +769,7 @@ static LqPers *lqPersGet(int ph0) {
 /* the assumption literals (internal encoding) describing queue node theNode; returns their number */
 /* ---- pruning ---- */
 static int  lqPrune = 0, lqHorizonFixed = 0, lqPruneStarted = 0;
+static int  lqPruneVerbose = 0;                /* --sat-prune-verbose: full per-step report */
 static int  lqPruneFactor = 2;                 /* horizon = factor * (deepening amount + 1), rounded up to a multiple of 16 */
 static long lqPruneTrainK = 4;                 /* train on a dead node only if its depth-first search took >= K times an average training solve (0 = never) */
 static long lqPruneConf = 5000;                /* conflict limit of a training solve */
@@ -958,7 +959,21 @@ static void lqPruneStepReport(void) {
    double saved = lqStep.killed * ekd + lqStep.solveKilled * ekd2;
    double cost = lqStep.tProp + lqStep.tTrain + lqStep.tBuild + lqStepMaster + lqStep.tSolve;
    size_t l = strlen(lqStageMsg);
-   snprintf(lqStageMsg + l, sizeof lqStageMsg - l,
+   if (!lqPruneVerbose) {
+      /* one line per step, none when the step tested nothing */
+      long refuted = lqStep.killed + lqStep.solveKilled;
+      if (lqStep.tested || lqStep.trained) {
+         snprintf(lqStageMsg + l, sizeof lqStageMsg - l, "%sSAT prune%s: %ld tested, %ld refuted (%.1f%%)",
+            l ? "\n   " : "   ", lqGateOn ? "" : " (sampling)", lqStep.tested, refuted,
+            lqStep.tested ? 100.0 * refuted / lqStep.tested : 0.0);
+         l = strlen(lqStageMsg);
+         if (lqStep.trained)
+            snprintf(lqStageMsg + l, sizeof lqStageMsg - l, ", %ld training solves", lqStep.trained);
+         l = strlen(lqStageMsg);
+         snprintf(lqStageMsg + l, sizeof lqStageMsg - l, ", %.2f s", lqRegionWall);
+      }
+   }
+   else snprintf(lqStageMsg + l, sizeof lqStageMsg - l,
       "%sSAT prune (horizon %d, tests %s, solve-first %s): %ld tested, %ld refuted by propagation (%.1f%%), %ld by a solve (of %ld tried), %ld training solves (%ld proved their node dead)\n"
       "      region wall %.2f s; thread-seconds: depth-first %.2f, propagation %.2f, solve-first %.2f, training %.2f, template builds/clones %.2f  (x%d threads); serial master builds %.2f s\n"
       "      calibration: propagation kill rate %.0f%% (killed nodes would have cost %.0f us, test %.0f us); solve refutes %.0f%% of the rest (%.0f us saved each, %.0f us per try); estimated saving %.1f thread-s vs SAT cost %.1f thread-s -> next step tests %s, solve-first %s",
@@ -970,7 +985,7 @@ static void lqPruneStepReport(void) {
       saved, cost, lqGatePreview() ? "every node" : "calibration samples only", lqSolvePreview() ? "on" : "off");
    if (lqCheckKill) {
       l = strlen(lqStageMsg);
-      snprintf(lqStageMsg + l, sizeof lqStageMsg - l, "\n      CHECKKILL so far: %ld refuted nodes re-checked by depth-first search (%ld refuted by a solve), %ld violations", lqCkN, lqCkSolveN, lqCkBad);
+      snprintf(lqStageMsg + l, sizeof lqStageMsg - l, "%sCHECKKILL so far: %ld refuted nodes re-checked by depth-first search (%ld refuted by a solve), %ld violations", l ? "\n      " : "   ", lqCkN, lqCkSolveN, lqCkBad);
    }
 }
 
