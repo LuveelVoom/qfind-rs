@@ -7,6 +7,15 @@ use super::params::{
 use super::rule::{Phases, gcd, make_flip};
 use super::sys::flush_stdout;
 
+/// Lowest extension slot that may be free: `save_extension_atomic` starts its search here
+/// instead of at 2 (from lqfind).  Every place that frees a slot lowers it.
+static EXT_FREE_HINT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2);
+
+#[inline]
+pub fn note_ext_free(i: usize) {
+    EXT_FREE_HINT.fetch_min(i, Ordering::Relaxed);
+}
+
 pub type Node = u32;
 pub type Row = u16;
 
@@ -869,6 +878,7 @@ impl Queue {
                     );
                     if let Some(slot) = ext_rows.get_mut(ej) {
                         *slot = None;
+                        note_ext_free(ej);
                     }
                     self.ext_index[i] = 0;
                 }
@@ -911,10 +921,22 @@ impl Queue {
             if aborting.load(Ordering::Relaxed) != 0 {
                 return;
             }
-            let mut idx = 2usize;
+            // Start at the lowest slot that may be free (EXT_FREE_HINT); if that finds
+            // nothing below the cap, rescan from 2 so a missed hint can never lose a slot.
+            let hint = EXT_FREE_HINT
+                .load(Ordering::Relaxed)
+                .clamp(2, rows.len().max(2));
+            let mut idx = hint;
             while idx < rows.len() && rows[idx].is_some() {
                 idx += 1;
             }
+            if idx >= ext_rows_cap && hint > 2 {
+                idx = 2;
+                while idx < rows.len() && rows[idx].is_some() {
+                    idx += 1;
+                }
+            }
+            EXT_FREE_HINT.store(idx + 1, Ordering::Relaxed);
             if idx >= ext_rows_cap {
                 eprintln!("Error: no available extension indices.");
                 let _ = aborting.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);

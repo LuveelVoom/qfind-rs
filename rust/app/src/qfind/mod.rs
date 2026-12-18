@@ -4,6 +4,7 @@ pub mod params;
 pub mod queue;
 pub mod rle;
 pub mod rule;
+pub mod sat;
 pub mod search;
 pub mod sys;
 pub mod tables;
@@ -173,6 +174,36 @@ pub fn run(args_os: &[OsString]) -> ExitCode {
         cfg.params[P_BOUNDARYSYM],
         cfg.gutter_skew,
     );
+    let sat_on = if cfg.sat.enabled {
+        match sat::unsupported(&cfg, cfg.params[P_BOUNDARYSYM] != params::SYM_UNDEF) {
+            Some(why) => {
+                eprintln!("Warning: SAT pruning disabled: {why}.");
+                false
+            }
+            None => {
+                sat::init(
+                    &cfg.sat,
+                    width,
+                    period,
+                    cfg.params[P_SYMMETRY],
+                    num_threads,
+                    &rule_eval.table3x3,
+                    &phases.back_off,
+                );
+                println!(
+                    "SAT prune (built-in CDCL solver): horizon {}",
+                    if cfg.sat.horizon > 0 {
+                        format!("{} rows", cfg.sat.horizon)
+                    } else {
+                        "scales with the deepening amount".to_string()
+                    }
+                );
+                true
+            }
+        }
+    } else {
+        false
+    };
     let tables = Tables::build(
         width,
         &cfg.params,
@@ -238,6 +269,7 @@ pub fn run(args_os: &[OsString]) -> ExitCode {
         tracker,
         workers,
     );
+    ctx.sat_on = sat_on;
     ctx.breadth_first();
 
     // finalReport()
@@ -249,6 +281,9 @@ pub fn run(args_os: &[OsString]) -> ExitCode {
         peak_rss_mb(),
         ctx.memusage.load(Ordering::Relaxed) >> 20,
     );
+    if ctx.sat_on {
+        sat::final_report();
+    }
     let out = ctx.output.lock().expect("output mutex");
     let kind = if ctx.cfg.params[P_BOUNDARYSYM] == SYM_UNDEF {
         "spaceship"

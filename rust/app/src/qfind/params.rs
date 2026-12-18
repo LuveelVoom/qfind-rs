@@ -83,6 +83,34 @@ pub struct Config {
     pub init_rows_flag: bool,
     pub flat_parents: bool,
     pub aborting: i32,
+    pub sat: SatPruneOpts,
+}
+
+/// `--sat-prune` and its tuning options (lqfind's SAT pruning, linked from `csrc/lqprune.c`).
+/// Negative values mean "keep the C default".
+#[derive(Clone)]
+pub struct SatPruneOpts {
+    pub enabled: bool,
+    pub horizon: i32,
+    pub factor: i32,
+    pub train_k: i64,
+    pub train_conf: i64,
+    pub solve_conf: i64,
+    pub gate: f64,
+}
+
+impl Default for SatPruneOpts {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            horizon: 0,
+            factor: -1,
+            train_k: -1,
+            train_conf: -1,
+            solve_conf: -1,
+            gate: -1.0,
+        }
+    }
 }
 
 impl Config {
@@ -138,6 +166,7 @@ impl Config {
             init_rows: String::new(),
             init_rows_flag: false,
             flat_parents: false,
+            sat: SatPruneOpts::default(),
             aborting: 0,
         }
     }
@@ -255,6 +284,27 @@ pub fn print_help() {
             "  --split-cache-bits <N>        split and hybrid: 2^N cache entries per half,\n",
             "                                shared by all threads (default: {} = {} MB).\n",
             "                                Larger is faster at width 11 and above.\n",
+            "\n",
+            "SAT pruning (from lqfind by Rhombic):\n",
+            "  --sat-prune                   before each node's depth-first search, unit\n",
+            "                                propagation in a persistent per-thread SAT solver\n",
+            "                                (the rows a horizon ahead, with what it learned\n",
+            "                                from earlier nodes) tries to prove the node dead;\n",
+            "                                dead nodes skip the search.  Exact.  Turns itself\n",
+            "                                off for steps where it does not pay.  Gains on\n",
+            "                                deep, slow searches; uses more memory.\n",
+            "  --sat-horizon <N>             rows asked of the solver (default:\n",
+            "                                --sat-prune-factor x (deepening amount + 1),\n",
+            "                                rounded up to 16)\n",
+            "  --sat-prune-factor <F>        see --sat-horizon (default: 2)\n",
+            "  --sat-prune-solve <C>         conflict limit of a solve tried after propagation\n",
+            "                                fails (default: 5000; 0 = never)\n",
+            "  --sat-prune-train <K>         after a dead node whose search cost K times the\n",
+            "                                average training solve, solve it so the solver\n",
+            "                                learns why (default: 4; 0 = never)\n",
+            "  --sat-prune-conflicts <C>     conflict limit of a training solve (default: 5000)\n",
+            "  --sat-prune-gate <F>          test every node while the estimated saving exceeds\n",
+            "                                F times the cost (default: 2; 0 = always)\n",
             "\n",
             "Memory options:\n",
             "  -c, --cache-mem <number>      allocate N megabytes per thread for a lookahead\n",
@@ -496,6 +546,13 @@ enum OptCode {
     LookaheadBudget,
     SplitCacheBits,
     FlatParents,
+    SatPrune,
+    SatHorizon,
+    SatPruneFactor,
+    SatPruneTrain,
+    SatPruneConflicts,
+    SatPruneSolve,
+    SatPruneGate,
     MissingArg,
     Unknown,
 }
@@ -540,6 +597,13 @@ fn lookup_long_opt(name: &str) -> Option<(OptCode, bool)> {
         "lookahead-budget" => (OptCode::LookaheadBudget, true),
         "split-cache-bits" => (OptCode::SplitCacheBits, true),
         "flat-parents" => (OptCode::FlatParents, false),
+        "sat-prune" => (OptCode::SatPrune, false),
+        "sat-horizon" => (OptCode::SatHorizon, true),
+        "sat-prune-factor" => (OptCode::SatPruneFactor, true),
+        "sat-prune-train" => (OptCode::SatPruneTrain, true),
+        "sat-prune-conflicts" => (OptCode::SatPruneConflicts, true),
+        "sat-prune-solve" => (OptCode::SatPruneSolve, true),
+        "sat-prune-gate" => (OptCode::SatPruneGate, true),
         _ => return None,
     };
     Some(entry)
@@ -788,6 +852,37 @@ pub fn parse_options(cfg: &mut Config, args: &[String]) -> Result<bool, u8> {
             }
             OptCode::FlatParents => {
                 cfg.flat_parents = true;
+            }
+            OptCode::SatPrune => cfg.sat.enabled = true,
+            OptCode::SatHorizon => {
+                cfg.sat.horizon = read_int(cfg, opt_name, opt_arg.unwrap_or(""));
+                if cfg.sat.horizon < 1 || cfg.sat.horizon > 1000 {
+                    cfg.print_error("SAT horizon must be between 1 and 1000.");
+                }
+            }
+            OptCode::SatPruneFactor => {
+                cfg.sat.factor = read_int(cfg, opt_name, opt_arg.unwrap_or(""));
+                if cfg.sat.factor < 1 {
+                    cfg.print_error("--sat-prune-factor must be positive.");
+                }
+            }
+            OptCode::SatPruneTrain => {
+                cfg.sat.train_k = i64::from(read_int(cfg, opt_name, opt_arg.unwrap_or("")).max(0));
+            }
+            OptCode::SatPruneConflicts => {
+                cfg.sat.train_conf =
+                    i64::from(read_int(cfg, opt_name, opt_arg.unwrap_or("")).max(1));
+            }
+            OptCode::SatPruneSolve => {
+                cfg.sat.solve_conf =
+                    i64::from(read_int(cfg, opt_name, opt_arg.unwrap_or("")).max(0));
+            }
+            OptCode::SatPruneGate => {
+                let arg = opt_arg.unwrap_or("");
+                match arg.trim().parse::<f64>() {
+                    Ok(v) if v >= 0.0 => cfg.sat.gate = v,
+                    _ => cfg.opt_error("invalid --sat-prune-gate value ", arg),
+                }
             }
             OptCode::LookaheadMethod => {
                 let arg = opt_arg.unwrap_or("");

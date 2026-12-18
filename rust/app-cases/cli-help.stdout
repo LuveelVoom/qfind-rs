@@ -64,6 +64,27 @@ Search options:
                                 shared by all threads (default: 22 = 1152 MB).
                                 Larger is faster at width 11 and above.
 
+SAT pruning (from lqfind by Rhombic):
+  --sat-prune                   before each node's depth-first search, unit
+                                propagation in a persistent per-thread SAT solver
+                                (the rows a horizon ahead, with what it learned
+                                from earlier nodes) tries to prove the node dead;
+                                dead nodes skip the search.  Exact.  Turns itself
+                                off for steps where it does not pay.  Gains on
+                                deep, slow searches; uses more memory.
+  --sat-horizon <N>             rows asked of the solver (default:
+                                --sat-prune-factor x (deepening amount + 1),
+                                rounded up to 16)
+  --sat-prune-factor <F>        see --sat-horizon (default: 2)
+  --sat-prune-solve <C>         conflict limit of a solve tried after propagation
+                                fails (default: 5000; 0 = never)
+  --sat-prune-train <K>         after a dead node whose search cost K times the
+                                average training solve, solve it so the solver
+                                learns why (default: 4; 0 = never)
+  --sat-prune-conflicts <C>     conflict limit of a training solve (default: 5000)
+  --sat-prune-gate <F>          test every node while the estimated saving exceeds
+                                F times the cost (default: 2; 0 = always)
+
 Memory options:
   -c, --cache-mem <number>      allocate N megabytes per thread for a lookahead
                                 cache (default: 0 = disabled).  The cache uses the

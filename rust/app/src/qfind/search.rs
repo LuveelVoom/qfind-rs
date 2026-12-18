@@ -17,9 +17,10 @@ use super::params::{
     MAXPERIOD, P_DEPTHLIMIT, P_DUMPINTERVAL, P_DUMPMODE, P_EARLYEXIT, P_EVERYDEPTH, P_FIRSTDEEP,
     P_LONGEST, P_MINEXTENSION, P_NUMTHREADS, P_PERIOD, P_PRINTDEEP,
 };
-use super::queue::{Node, Queue, Row};
+use super::queue::{Node, Queue, Row, note_ext_free};
 use super::rle::OutputState;
 use super::rule::Phases;
+use super::sat;
 use super::sys::{
     CachePadded, flush_stdout, print_compact_number, print_progress, print_timestamp,
     unix_time_secs,
@@ -373,6 +374,7 @@ pub struct SearchContext {
     pre_stride: usize,
     pre_n: usize,
     pre_cursor: usize,
+    pub sat_on: bool,
 }
 
 impl SearchContext {
@@ -419,6 +421,7 @@ impl SearchContext {
             pre_stride,
             pre_n: 0,
             pre_cursor: 0,
+            sat_on: false,
         }
     }
 
@@ -609,6 +612,7 @@ impl SearchContext {
                 }
                 if !match_flag && let Some(slot) = ext_rows.get_mut(di) {
                     *slot = None;
+                    note_ext_free(di);
                 }
             }
 
@@ -630,6 +634,7 @@ impl SearchContext {
                 if first_row == num_candidates {
                     eprintln!("Warning: invalid extension row at node {the_node} in process()");
                     self.queue.ext_rows.get_mut().expect("ext_rows mutex")[di] = None;
+                    note_ext_free(di);
                     first_row = 0;
                     dropped = true;
                 } else {
@@ -699,6 +704,7 @@ impl SearchContext {
                         && er[1] > er[0]
                     {
                         ext_rows[di] = None;
+                        note_ext_free(di);
                     }
                     first_row += 1;
                 }
@@ -809,6 +815,20 @@ impl SearchContext {
         let stop_flag = CachePadded::new(AtomicBool::new(false));
         let drain_state = CachePadded::new(AtomicU64::new(num_threads as u64));
 
+        let sat_on = self.sat_on;
+        if sat_on {
+            let period = self.phases.period;
+            let mut need = [0u8; MAXPERIOD];
+            for idx in 0..active_len {
+                let j = q_head + idx as u32;
+                if !self.queue.is_empty_cell(j) {
+                    need[(self.queue.peek_phase(j) + 1) % period] = 1;
+                }
+            }
+            sat::step(deepening_amount as usize, &need);
+        }
+        let region_t0 = Instant::now();
+
         let params = &self.cfg.params;
         let phases = &self.phases;
         let tables = &self.tables;
@@ -857,6 +877,7 @@ impl SearchContext {
                         deepening_amount as usize,
                         early_exit_thresh,
                         &stop_flag,
+                        sat_on,
                     )
                 };
             }
@@ -960,7 +981,12 @@ impl SearchContext {
                             &cursor,
                             &stop_flag,
                             &drain_state,
+                            sat_on,
+                            tid,
                         );
+                        if sat_on {
+                            sat::thread_flush();
+                        }
                     })
                 };
             }
@@ -996,6 +1022,15 @@ impl SearchContext {
                 run_parallel!(0, MODE_DYNAMIC);
             }
         }
+
+        let sat_msg = if sat_on {
+            if num_threads <= 1 {
+                sat::thread_flush();
+            }
+            sat::step_end(region_t0.elapsed().as_secs_f64())
+        } else {
+            String::new()
+        };
 
         print!(" -> ");
         flush_stdout();
@@ -1038,6 +1073,9 @@ impl SearchContext {
             }
         }
         self.dump_tracker.dump_flag = DUMPRESET;
+        if !sat_msg.is_empty() {
+            println!("{sat_msg}");
+        }
         flush_stdout();
     }
 }
@@ -1605,8 +1643,11 @@ fn deepen_single_mode<const W: usize, const MODE: u8>(
     how_deep: usize,
     early_exit: usize,
     stop_flag: &AtomicBool,
+    sat_on: bool,
 ) {
     let ext_q_head = queue.ext_q_head as usize;
+    let p = phases.period;
+    let mut known = [0 as Row; 2 * MAXPERIOD + 2];
     let mut any_passed = false;
     let early_enabled = params[P_EARLYEXIT] != 0;
     for idx in 0..active_len {
@@ -1617,6 +1658,20 @@ fn deepen_single_mode<const W: usize, const MODE: u8>(
         if !queue.is_empty_cell(j) {
             let node_depth = base_depth + i64::from(j >= next_rephase);
             let mut view = SingleQueueView { queue, ext_q_head };
+            let mut sat_ctx = sat::Ctx::default();
+            if sat_on {
+                view.fill_path_rows(j, &mut known[..=2 * p]);
+                if sat::pre(
+                    &mut sat_ctx,
+                    0,
+                    &known[..=2 * p],
+                    (view.peek_phase(j) + 1) % p,
+                ) {
+                    release_extension(&mut view, idx);
+                    queue.make_empty(j);
+                    continue;
+                }
+            }
             let (survived, passed_full) = depth_first_core::<_, W, MODE>(
                 &mut view,
                 params,
@@ -1639,7 +1694,11 @@ fn deepen_single_mode<const W: usize, const MODE: u8>(
             if passed_full {
                 any_passed = true;
             }
-            if !survived {
+            let sat_kill = sat_on && sat::post(&mut sat_ctx, survived) && survived;
+            if sat_kill {
+                release_extension(&mut view, idx);
+            }
+            if !survived || sat_kill {
                 queue.make_empty(j);
             }
         }
@@ -1669,8 +1728,12 @@ fn deepen_parallel_worker<const W: usize, const MODE: u8>(
     cursor: &AtomicUsize,
     stop_flag: &AtomicBool,
     drain_state: &AtomicU64,
+    sat_on: bool,
+    tid: usize,
 ) {
     let mut qv = qv_ref;
+    let p = phases.period;
+    let mut known = [0 as Row; 2 * MAXPERIOD + 2];
     let mut local_passed = false;
     let early_enabled = params[P_EARLYEXIT] != 0;
     loop {
@@ -1687,6 +1750,20 @@ fn deepen_parallel_worker<const W: usize, const MODE: u8>(
         let j = q_head + idx as u32;
         if qv_ref.active_rows[idx].load(Ordering::Relaxed) != u16::MAX {
             let node_depth = base_depth + i64::from(j >= next_rephase);
+            let mut sat_ctx = sat::Ctx::default();
+            if sat_on {
+                qv.fill_path_rows(j, &mut known[..=2 * p]);
+                if sat::pre(
+                    &mut sat_ctx,
+                    tid,
+                    &known[..=2 * p],
+                    (qv.peek_phase(j) + 1) % p,
+                ) {
+                    release_extension(&mut qv, idx);
+                    qv_ref.active_rows[idx].store(u16::MAX, Ordering::Relaxed);
+                    continue;
+                }
+            }
             let (survived, passed_full) = depth_first_core::<_, W, MODE>(
                 &mut qv,
                 params,
@@ -1717,12 +1794,31 @@ fn deepen_parallel_worker<const W: usize, const MODE: u8>(
                     stop_flag.store(true, Ordering::Relaxed);
                 }
             }
-            if !survived {
+            let sat_kill = sat_on && sat::post(&mut sat_ctx, survived) && survived;
+            if sat_kill {
+                release_extension(&mut qv, idx);
+            }
+            if !survived || sat_kill {
                 qv_ref.active_rows[idx].store(u16::MAX, Ordering::Relaxed);
             }
         }
     }
     drain_state.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Drop a killed node's saved extension, as `depth_first_core` does for a node it finds dead.
+fn release_extension<Q: DfsQueue>(q: &mut Q, active_idx: usize) {
+    let ei = q.ext_index_load(active_idx) as usize;
+    if ei > 1 {
+        let mut guard = q.ext_rows_lock().lock().expect("ext_rows mutex");
+        if let Some(slot) = guard.get_mut(ei) {
+            *slot = None;
+            note_ext_free(ei);
+        }
+    }
+    if ei != 0 {
+        q.ext_index_store(active_idx, 0);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1794,6 +1890,7 @@ fn depth_first_core<Q: DfsQueue, const W: usize, const MODE: u8>(
                     return (true, false);
                 }
                 let entry = guard[ext_index].take();
+                note_ext_free(ext_index);
                 if match_flag { entry } else { None }
             } else {
                 None

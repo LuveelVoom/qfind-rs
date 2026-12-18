@@ -423,3 +423,72 @@ Re-evaluated the global dense `r22_bits` table for long-running searches (where 
 - `--features la-verify`: **19/19** differential lookahead oracle sweeps across `W = 4..=14` (pair, factored, split, `-t 1` and `-t 4`) passed with **0 mismatches**, followed by clean production `--release` rebuild [verified].
 - `rust-anything app replay`: **341/341 passed** [verified].
 - Untouched reference directories (`current/`, `original-2.4b/`, `original-with-readouts/`, `experiments/`): **0 modifications** [verified].
+
+## 14. `--sat-prune` from lqfind, and the extension-slot hint (branch `sat`)
+
+### 14.1 Changes
+
+- **`--sat-prune` and its tuning options** (`--sat-horizon`, `--sat-prune-factor`, `-solve`,
+  `-train`, `-conflicts`, `-gate`). This is lqfind's SAT pruning by Rhombic, linked in as C rather
+  than ported.
+  - `app/csrc/lq_body.inc` is copied from `qfind-unified/src/common.h`: the CDCL solver, clause
+    templates, persistent per-(thread, phase) solvers and cost gate, logic unchanged.
+  - `app/csrc/lqprune.c` supplies the qfind globals that code read, plus a 7-function API.
+  - `app/build.rs` compiles it with `cc` into a static library; there are no new crates.
+  - `src/qfind/sat.rs` holds the FFI. The hooks in `deepen` are: a step setup listing the phases
+    present, `pre`/`post` around `depth_first_core` in both the single-threaded and parallel loops,
+    a per-thread flush, and the step report.
+  - A killed node's saved extension is released exactly as `depth_first_core` releases a dead
+    node's.
+  - Not supported, with a warning: waves (`-o`) and skew gutters, as in lqfind. Rulespace
+    searches (`--range`, `-N`) don't exist in this port.
+- **Extension-slot hint** (from lqfind). `save_extension_atomic` used to scan for a free slot
+  from 2 every time. It now starts at `EXT_FREE_HINT`, the lowest slot that may be free, which
+  every place that frees a slot lowers. If nothing is found below the cap, it rescans from 2, so a
+  stale hint can't exhaust the slots.
+
+### 14.2 Verification
+
+- **Identical decisions to C:** `--sat-prune --sat-prune-gate 0 --sat-prune-train 0` (plus
+  `--sat-prune-solve 0` on the slow cases) turns off every timing-dependent decision. Rust `-t 1`
+  output, including each step's SAT test and kill counts, is then identical to qfind-unified's on 13
+  searches. Some notable ones:
+  - B34ek5ak/S2-c34iz5y c/4 w7 odd: 266 steps, complete;
+  - B3/S23 c/4 w7 odd with `-q 10`: 127 steps;
+  - c/6 w7 even: 92 steps;
+  - asymmetric and gutter searches (B3/S23, B2-a/S12), with `-q 10..12` for more steps;
+  - B2-a/S12 c/5 w11 (split lookahead) and c/7 w9 (factored tables).
+  
+  This checks the row, phase, rule-table and symmetry conventions at the C boundary [verified].
+- **Ship sets:** with the default (adaptive) settings, `--sat-prune` gives the same canonical ship
+  set as the plain search at `-t 1` on 5 complete searches, including B34ek5ak/S2-c34iz5y c/4 w7
+  odd (447 distinct) [verified].
+  - At `-t 8` the B3/S23 cases also match. The Hensel case can't be checked this way: on it, 8
+    threads change the printed ship set by about 300 ships either way even in original qfind 2.4b
+    (302 missing and 381 extra against its own `-t 1` run) [measured].
+- **Recorded cases:** `cargo test`: 15/15 unit tests and 338/341 trycmd cases pass. Without these
+  changes the same 3 fail on macOS:
+  - `cli-help` and `err-no-args` contain Linux-only huge-page help lines;
+  - `trap-147-v` prints the machine's thread count.
+  
+  The SAT help section was added to the two help recordings by hand.
+- **Lints:** `cargo fmt` is clean. `cargo clippy -D warnings` reports one error, at
+  `lookahead.rs:3475` (`needless_range_loop`). It is already on `autoset`, in code this change
+  doesn't touch.
+
+### 14.3 Measurements (M4 Pro, some background load) [measured]
+
+| search, `-t 1` unless stated | Rust | Rust `--sat-prune` | C qfind-unified `--sat-prune` |
+|---|---|---|---|
+| B3/S23 4c/9 w10 even: depth in 90 s | 8 | 18 | 18 |
+| same: time to depth 18 / 22 (4 jobs in parallel) | — | 95.6 s / 200.9 s | 139.8 s / 298.2 s |
+| same, `-t 8`: depth in 90 s (noisy) | 29 | 32 | 28 |
+| B3/S23-a5 2c/7 w9 odd: depth in 300 s | 8 (deepening 80) | 8 (deepening 77) | — |
+| B34ek5ak/S2-c34iz5y c/4 w7 odd, complete | 3.9 s, 9 MB | 4.5 s, 119 MB | — |
+
+- **4c/9 w10:** SAT turns depth 8 into depth 18 in 90 s, and Rust with SAT is about 1.45× faster
+  than C with SAT.
+- **2c/7 w9 (B3/S23-a5):** the gate finds pruning doesn't pay (0.7–7% kill rate) and switches to
+  calibration samples only. The cost is about 3% and 190 MB.
+- **With `--sat-prune` off:** within noise of the `autoset` build on 8 benchmark cases (0.98–1.04,
+  `-t 1` output identical). The extension-slot hint measured 0.99–1.01 on 7 cases.
